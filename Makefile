@@ -126,6 +126,8 @@ OBJS = \
 	obj/mmu.o             \
 	obj/mockingboard.o    \
 	obj/settings.o        \
+	obj/ssi263.o          \
+	obj/ssi263phonemes.o  \
 	obj/sound.o           \
 	obj/timing.o          \
 	obj/v6522via.o        \

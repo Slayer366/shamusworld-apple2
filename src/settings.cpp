@@ -68,6 +68,8 @@ void LoadSettings(void)
 	settings.enhancedDiskSpeed = GetValue("enhancedDiskSpeed", true);
 	settings.speakerVolume = GetPercentValue("speakerVolume", 75, 100);
 	settings.mockingboardVolume = GetPercentValue("mockingboardVolume", 100, 1000);
+	settings.speechEnabled = GetValue("speechEnabled", true);
+	settings.speechVolume = GetPercentValue("speechVolume", 100, 400);
 
 //	settings.winX = GetValue("windowX", 250);
 //	settings.winY = GetValue("windowY", 100);
@@ -98,6 +100,8 @@ void SaveSettings(void)
 	SetValue("enhancedDiskSpeed", settings.enhancedDiskSpeed);
 	SetValue("speakerVolume", settings.speakerVolume);
 	SetValue("mockingboardVolume", settings.mockingboardVolume);
+	SetValue("speechEnabled", settings.speechEnabled);
+	SetValue("speechVolume", settings.speechVolume);
 	SetValue("autoSaveState", settings.autoStateSaving);
 	SetValue("autoStateFilename", settings.autoStatePath);
 	SetValue("useJoystick", settings.useJoystick);

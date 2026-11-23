@@ -547,8 +547,9 @@ if (address == 0x000D)
 uint8_t SlotR(uint16_t address)
 {
 //WriteLog("SlotR: address=$%04X, intCXROM=%d, slotC3ROM=%d, intC8ROM=%d\n", address, intCXROM, slotC3ROM, intC8ROM);
-	if (intCXROM)
+	if (intCXROM) {
 		return rom[address];
+	}
 
 	uint8_t slot = (address & 0xF00) >> 8;
 	enabledSlot = slot;
@@ -564,8 +565,9 @@ uint8_t SlotR(uint16_t address)
 
 void SlotW(uint16_t address, uint8_t byte)
 {
-	if (intCXROM)
+	if (intCXROM) {
 		return;
+	}
 
 	uint8_t slot = (address & 0xF00) >> 8;
 	enabledSlot = slot;

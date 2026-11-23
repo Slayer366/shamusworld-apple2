@@ -34,6 +34,8 @@ struct Settings
 	bool enhancedDiskSpeed;		// Run faster than real time while the floppy is being read/written
 	int speakerVolume;			// Apple II speaker volume (0-100 percent)
 	int mockingboardVolume;		// Mockingboard volume (percent of the internal default)
+	bool speechEnabled;			// Mockingboard speech (SSI-263 and SC-01, auto detected)
+	int speechVolume;			// Speech volume (percent of the internal default)
 
 	// Window settings
 

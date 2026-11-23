@@ -24,9 +24,11 @@
 #include "apple2.h"
 
 #include <string.h>			// For memset, memcpy
+#include <math.h>			// For tanh
 #include <SDL2/SDL.h>
 #include "log.h"
 #include "mockingboard.h"
+#include "ssi263.h"
 
 
 // Useful defines
@@ -47,12 +49,52 @@ static SDL_AudioSpec desired, obtained;
 static SDL_AudioDeviceID device;
 static bool soundInitialized = false;
 static bool speakerState = false;
-static uint16_t soundBuffer[SOUND_BUFFER_SIZE];
+// The queue holds stereo frames (the Mockingboard has a left and a right AY)
+struct SoundFrame
+{
+	int16_t left, right;
+};
+
+static SoundFrame soundBuffer[SOUND_BUFFER_SIZE];
 static uint32_t soundBufferRead;
 static uint32_t soundBufferWrite;
 static uint32_t soundBufferPos;
-static uint16_t sample;
 static uint8_t ampPtr = 12;						// Start with -2047 - +2047
+static uint16_t sample;
+
+// One pole high pass (about 4 Hz) that removes DC.  The AY's output is all
+// positive going and the speaker only ever sits at one of two levels; neither
+// DC offset belongs in the output, and left in they'd eat headroom.
+struct DCBlocker
+{
+	double prevIn, prevOut;
+	bool primed;
+
+	DCBlocker(): prevIn(0.0), prevOut(0.0), primed(false) {}
+
+	double Run(double in)
+	{
+		// Start from the first sample we see so there's no thump at startup
+		if (!primed)
+		{
+			prevIn = in;
+			primed = true;
+		}
+
+		double out = in - prevIn + (0.9995 * prevOut);
+		prevIn = in;
+		prevOut = out;
+		return out;
+	}
+};
+
+static DCBlocker dcMBLeft, dcMBRight, dcSpeaker;
+static int16_t lastFrameL = 0, lastFrameR = 0;
+
+// The Mockingboard's left AY goes to the left channel and its right AY to the
+// right channel.  A little less than unity keeps loud passages out of the
+// limiter.
+static const double MB_STEREO_GAIN = 1.1;
 
 // The emulated machine produces samples from its CPU clock, while the host
 // audio device consumes them using its own clock. A small adaptive resampler
@@ -85,8 +127,8 @@ void SoundInit(void)
 {
 	SDL_zero(desired);
 	desired.freq = SAMPLE_RATE;		// SDL will do conversion on the fly, if it can't get the exact rate. Nice!
-	desired.format = AUDIO_U16SYS;	// This uses the native endian (for portability)...
-	desired.channels = 1;
+	desired.format = AUDIO_S16SYS;	// This uses the native endian (for portability)...
+	desired.channels = 2;
 	desired.samples = 512;			// Let's try a 1/2K buffer
 	desired.callback = SDLSoundCallback;
 
@@ -99,13 +141,16 @@ void SoundInit(void)
 		return;
 	}
 
+	SDL_PauseAudioDevice(device, 1);
 	soundBufferRead = 0;
 	soundBufferWrite = 0;
 	soundBufferPos = 0;
 	resamplePhase = 0.0;
 	resampleIntegral = 0.0;
 	resampleStep = 1.0;
-	sample = desired.silence;		// ? wilwok ? yes
+	sample = 0;
+	dcMBLeft = dcMBRight = dcSpeaker = DCBlocker();
+	lastFrameL = lastFrameR = 0;
 
 	SDL_PauseAudioDevice(device, 0);// Start playback!
 	soundInitialized = true;
@@ -149,10 +194,10 @@ void SoundResume(void)
 //
 static void SDLSoundCallback(void * /*userdata*/, Uint8 * buffer8, int length8)
 {
-	// Recast this as a 16-bit type...
-	uint16_t * buffer = (uint16_t *)buffer8;
+	// Stereo, signed 16 bit frames
+	SoundFrame * buffer = (SoundFrame *)buffer8;
 
-	uint32_t outputCount = (uint32_t)length8 / sizeof(uint16_t);
+	uint32_t outputCount = (uint32_t)length8 / sizeof(SoundFrame);
 
 	uint32_t available = soundBufferPos;
 	uint32_t copied = 0;
@@ -162,7 +207,17 @@ static void SDLSoundCallback(void * /*userdata*/, Uint8 * buffer8, int length8)
 	// source samples slightly faster. The integral term corrects small,
 	// persistent clock differences.
 	double error = (double)available - AUDIO_QUEUE_TARGET;
-	resampleIntegral += error * RESAMPLE_KI * elapsed;
+
+	// While the queue is (nearly) empty, as it is during disk turbo when the
+	// samples are being thrown away, the error says nothing about clock drift.
+	// Don't let the integral wind up on it (it took about a minute to unwind
+	// afterwards); just let it relax back toward zero instead.
+	if (available < 512) {
+		resampleIntegral *= 0.98;
+	} else {
+		resampleIntegral += error * RESAMPLE_KI * elapsed;
+	}
+
 	if (resampleIntegral > RESAMPLE_MAX_CORRECTION) {
 		resampleIntegral = RESAMPLE_MAX_CORRECTION;
 	}
@@ -190,11 +245,11 @@ static void SDLSoundCallback(void * /*userdata*/, Uint8 * buffer8, int length8)
 
 		uint32_t firstIndex = (soundBufferRead + index) % SOUND_BUFFER_SIZE;
 		uint32_t secondIndex = (firstIndex + 1) % SOUND_BUFFER_SIZE;
-		uint16_t first = soundBuffer[firstIndex];
-		uint16_t second = soundBuffer[secondIndex];
 		double fraction = resamplePhase - (double)index;
-		int32_t delta = (int32_t)second - (int32_t)first;
-		buffer[i] = (uint16_t)((double)first + (double)delta * fraction);
+		double l1 = soundBuffer[firstIndex].left,  l2 = soundBuffer[secondIndex].left;
+		double r1 = soundBuffer[firstIndex].right, r2 = soundBuffer[secondIndex].right;
+		buffer[i].left  = (int16_t)(l1 + (l2 - l1) * fraction);
+		buffer[i].right = (int16_t)(r1 + (r2 - r1) * fraction);
 
 		resamplePhase += resampleStep;
 		copied++;
@@ -209,11 +264,41 @@ static void SDLSoundCallback(void * /*userdata*/, Uint8 * buffer8, int length8)
 	soundBufferPos -= consumed;
 	resamplePhase -= (double)consumed;
 
-	// If the producer has not supplied enough source samples, silence only the
-	// unfilled tail. Do not discard the samples that were available.
-	for (uint32_t i = copied; i < outputCount; i++) {
-		buffer[i] = obtained.silence;
+	if (copied > 0) {
+		lastFrameL = buffer[copied - 1].left;
+		lastFrameR = buffer[copied - 1].right;
 	}
+
+	const int fadeLength = 64;
+
+	for (uint32_t i = copied; i < outputCount; i++) {
+		int step = (int)(i - copied);
+		int scale = (step < fadeLength ? fadeLength - step : 0);
+		buffer[i].left = (int16_t)((lastFrameL * scale) / fadeLength);
+		buffer[i].right = (int16_t)((lastFrameR * scale) / fadeLength);
+	}
+
+	if (copied < outputCount && (outputCount - copied) >= (uint32_t)fadeLength) {
+		lastFrameL = lastFrameR = 0;
+	}
+}
+
+
+//
+// Smoothly limit a sample to the 16 bit range: linear below the knee, then
+// curving over to full scale
+//
+static inline double SoftClip(double x)
+{
+	const double knee = 24000.0;
+	const double headroom = 32767.0 - knee;
+
+	if (x > knee)
+		return knee + (headroom * tanh((x - knee) / headroom));
+	else if (x < -knee)
+		return -knee - (headroom * tanh((-x - knee) / headroom));
+
+	return x;
 }
 
 
@@ -232,10 +317,10 @@ static const uint64_t SPEAKER_ACTIVITY_TIMEOUT = 204097;	// 0.2 seconds at 1.020
 // time would only overflow the audio buffer.
 void WriteSampleToBuffer(bool discardOutput)
 {
-//	uint16_t s1 = AYGetSample(0);
-//	uint16_t s2 = AYGetSample(1);
-	uint16_t s1 = mb[0].ay[0].GetSample();
-	uint16_t s2 = mb[0].ay[1].GetSample();
+	// Always step the AYs so they stay in sync with the CPU, even if we
+	// throw the result away.
+	int32_t ayLeft = mb[0].ay[0].GetSample();
+	int32_t ayRight = mb[0].ay[1].GetSample();
 
 	if (discardOutput) {
 		return;
@@ -245,11 +330,37 @@ void WriteSampleToBuffer(bool discardOutput)
 		return;
 	}
 
+	// Mockingboard and speech first (DC removed, then limited on their own so
+	// that a loud chord can't squash the Apple II speaker)...
+
+	// Keep the three sources separate until the final mix.  Previously the
+	// Mockingboard was clipped before the speaker was added, then the combined
+	// result was hard-clamped; that gave the speaker little headroom whenever
+	// the AYs were playing a loud passage.
+	double speechOut = (double)SpeechGetSample();
+	double left = dcMBLeft.Run(((double)ayLeft * MB_STEREO_GAIN) + speechOut);
+	double right = dcMBRight.Run(((double)ayRight * MB_STEREO_GAIN) + speechOut);
+
+	// ...then the speaker, which sits at one of two levels; center them
+	// around zero
+	double speaker = dcSpeaker.Run((double)sample - ((double)amplitude[ampPtr] / 2.0));
+	left += speaker;
+	right += speaker;
+
+	// Never wrap around
+//	if (left > 32767.0) left = 32767.0; else if (left < -32768.0) left = -32768.0;
+//	if (right > 32767.0) right = 32767.0; else if (right < -32768.0) right = -32768.0;
+
+//	double outL = left, outR = right;
+	// One final soft limiter preserves transients without integer wraparound.
+	double outL = SoftClip(left), outR = SoftClip(right);
+
 	SDL_LockAudioDevice(device);
-//	soundBuffer[soundBufferPos++] = sample + s1 + s2;
+
 	if (soundBufferPos < SOUND_BUFFER_SIZE - 1)
 	{
-		soundBuffer[soundBufferWrite] = sample + s1 + s2;
+		soundBuffer[soundBufferWrite].left = (int16_t)outL;
+		soundBuffer[soundBufferWrite].right = (int16_t)outR;
 		soundBufferWrite = (soundBufferWrite + 1) % SOUND_BUFFER_SIZE;
 		soundBufferPos++;
 	}
@@ -271,8 +382,9 @@ void ToggleSpeaker(void)
 	lastSpeakerActivityCycle = mainCPU.clock;
 	speakerActivitySeen = true;
 
-	if (!soundInitialized)
+	if (!soundInitialized) {
 		return;
+	}
 
 	speakerState = !speakerState;
 	sample = (speakerState ? amplitude[ampPtr] : 0);
@@ -310,4 +422,3 @@ uint8_t GetVolume(void)
 {
 	return ampPtr;
 }
-

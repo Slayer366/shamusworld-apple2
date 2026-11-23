@@ -5,19 +5,27 @@
 // (C) 2018 Underground Software
 //
 // NOTES:
-// bit 7 = L/R channel select (AY chip 1 versus AY chip 2)
+// bit 7 of the address = chip select (VIA/AY chip 1 versus VIA/AY chip 2)
 //         0 = Left, 1 = Right
 //
 // Reg. B is connected to BC1, BDIR, RST' (bits 0, 1, 2)
 //
-// Left VIA IRQ line is tied to 6502 IRQ line
-// Rght VIA IRQ line is tied to 6502 NMI line
+// Address map (offsets within the slot's $Cn00 page):
+//   $00-$0F  6522 #1 (drives the left AY)
+//   $40-$47  SSI-263 speech chip (its A/!R goes to CA1 of 6522 #2)
+//   $80-$8F  6522 #2 (drives the right AY, and the SC-01 on its port B)
+//
+// Both 6522s' IRQ lines are wired to the 6502's IRQ line (the board never
+// touches NMI).  The SSI-263's interrupt comes through the second 6522 and
+// must generate an IRQ, so the second 6522 can't be an NMI source.
 //
 
-
 #include "mockingboard.h"
+#include <string.h>
 #include "apple2.h"
 #include "mmu.h"
+#include "ssi263.h"
+#include "log.h"
 
 
 MOCKINGBOARD mb[2];
@@ -28,6 +36,35 @@ static uint64_t lastMBActivityCycle = 0;
 static bool mbActivitySeen = false;
 static const uint64_t MB_ACTIVITY_TIMEOUT = 102048;	// 0.1 seconds at 1.0204832 MHz
 
+// A Mockingboard can keep producing music for a long time without another
+// VIA write. Recent-write detection alone therefore cannot decide whether
+// disk turbo is safe: it would discard audio while the AY oscillators keep
+// running from their previously programmed registers.
+static bool AYHasAudibleOutput(const VAY_3_8910 &ay)
+{
+	const uint8_t mixer = ay.regs[7];
+
+	for (int channel = 0; channel < 3; channel++)
+	{
+		const uint8_t volume = ay.regs[8 + channel] & 0x1F;
+		if (volume == 0) {
+			continue;
+		}
+
+		const bool toneEnabled = (mixer & (1 << channel)) == 0;
+		const bool noiseEnabled = (mixer & (1 << (channel + 3))) == 0;
+		if (toneEnabled || noiseEnabled) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+// Tags the Mockingboard section of a save state so that an older save state
+// (which has a different layout) gets ignored instead of being misread.
+static const char mbStateTag[4] = { 'M', 'B', '0', '4' };
+
 static void NoteMBActivity(void)
 {
 	lastMBActivityCycle = mainCPU.clock;
@@ -36,65 +73,191 @@ static void NoteMBActivity(void)
 
 bool MBIsActive(void)
 {
+	// Speech that's in progress counts as well.
+	if (SpeechIsActive()) {
+		return true;
+	}
+
+	// AY tone/noise generators continue running between register writes.
+	// Treat an enabled voice with non-zero volume as active even if the music
+	// player has not touched the VIA in the last 100 ms. Otherwise disk turbo
+	// discards the generated samples and the music (and speaker mix) repeatedly
+	// fades out and returns when the next register write happens.
+	if (AYHasAudibleOutput(mb[0].ay[0]) || AYHasAudibleOutput(mb[0].ay[1])) {
+		return true;
+	}
+
 	return mbActivitySeen && ((mainCPU.clock - lastMBActivityCycle) < MB_ACTIVITY_TIMEOUT);
+}
+
+
+//
+// Drive the CPU's IRQ line from the 6522s.  This is a level: if a chip is
+// still asking for service after the handler has run, the 6502 will be
+// interrupted again.
+//
+static void UpdateIRQ(void)
+{
+	if (mb[0].via[0].IrqActive() || mb[0].via[1].IrqActive())
+		mainCPU.cpuFlags |= V65C02_ASSERT_LINE_IRQ;
+	else
+		mainCPU.cpuFlags &= ~V65C02_ASSERT_LINE_IRQ;
 }
 
 
 void MBReset(void)
 {
+	mb[0].via[0].id = 0;
+	mb[0].via[1].id = 1;
+	mb[0].ay[0].id = 0;
+	mb[0].ay[1].id = 1;
 	mb[0].via[0].Reset();
 	mb[0].via[1].Reset();
 	mb[0].ay[0].Reset();
 	mb[0].ay[1].Reset();
+	SpeechReset();
+	UpdateIRQ();
+}
+
+
+//
+// Push the state of a 6522's port lines to its AY-3-8910
+//
+static void UpdateAY(int chipNum)
+{
+	V6522VIA & via = mb[0].via[chipNum];
+	VAY_3_8910 & ay = mb[0].ay[chipNum];
+	uint8_t control = via.orb & via.ddrb;
+
+	ay.WriteData(via.ora & via.ddra);
+
+	// If the AY is being read, it drives the bus and the 6522 sees it
+	if ((control & 0x07) == 0x05)
+		via.ina = ay.ReadRegister();
+	else
+		via.ina = 0xFF;
+
+	ay.WriteControl(control);
+}
+
+
+// The SC-01 is on a 6522 whose PCR is set up for the Votrax handshake ($B0) and
+// whose port B phoneme lines (bits 0-5) are outputs.  Programs differ on the
+// other two bits (e.g. ZooMaster sets DDRB to $FF, Ape Escape to $BF), so only the
+// phoneme bits are required.  The AY-3-8910 only needs DDRB bits 0-2, and never
+// uses a PCR of $B0, so there's no confusing the two.
+static bool IsSC01Mode(const V6522VIA & via)
+{
+	return (via.pcr == 0xB0) && ((via.ddrb & 0x3F) == 0x3F);
 }
 
 
 void MBWrite(int chipNum, uint8_t reg, uint8_t byte)
 {
 	NoteMBActivity();
-	V6522VIA * chip1 = &mb[0].via[chipNum];
-	chip1->Write(reg, byte);
+	V6522VIA & via = mb[0].via[chipNum];
+	via.Write(reg, byte);
 
-	if (reg == 0)
-		mb[0].ay[chipNum].WriteControl(chip1->orb & chip1->ddrb);
-	else if (reg == 1)
-		mb[0].ay[chipNum].WriteData(chip1->ora & chip1->ddra);
+	switch (reg & 0x0F)
+	{
+	case 0x00:
+		// A 6522 with all of port B as outputs and PCR set up for handshake
+		// is feeding an SC-01 rather than an AY-3-8910
+		if (IsSC01Mode(via))
+		{
+			SC01Write(chipNum, via.orb);
+			break;
+		}
+
+		UpdateAY(chipNum);
+		break;
+	case 0x01:
+	case 0x02:
+		// DDRB changes whether the AY control pins are inputs or outputs.
+		// In SC-01 mode, DDRB is part of the interface-detection condition;
+		// do not accidentally send the same write to the AY.
+		if (!IsSC01Mode(via)) {
+			UpdateAY(chipNum);
+		}
+		break;
+	case 0x0F:
+	case 0x03:
+		// Port A is the AY's data bus
+		mb[0].ay[chipNum].WriteData(via.ora & via.ddra);
+		break;
+	}
+
+	UpdateIRQ();
 }
 
 
 uint8_t MBRead(int chipNum, uint8_t reg)
 {
 	NoteMBActivity();
-	return mb[0].via[chipNum].Read(reg);
+	uint8_t value = mb[0].via[chipNum].Read(reg);
+
+	// Reading registers can clear interrupt flags
+	UpdateIRQ();
+	return value;
 }
 
 
 void MBRun(uint16_t cycles)
 {
-	if (mb[0].via[0].Run(cycles))
-		mainCPU.cpuFlags |= V65C02_ASSERT_LINE_IRQ;
+	// The Apple's RESET line goes to every card in the slots
+	if (mainCPU.cpuFlags & V65C02_ASSERT_LINE_RESET)
+		MBReset();
 
-	if (mb[0].via[1].Run(cycles))
-		mainCPU.cpuFlags |= V65C02_ASSERT_LINE_NMI;
+	mb[0].via[0].Run(cycles);
+	mb[0].via[1].Run(cycles);
+	SpeechRun(cycles);		// May raise a flag on the second 6522
+	UpdateIRQ();
 }
 
 
 void MBSaveState(FILE * file)
 {
+	fwrite(mbStateTag, 1, sizeof(mbStateTag), file);
 	fwrite(&mb[0], 1, sizeof(struct MOCKINGBOARD), file);
 	fwrite(&mb[1], 1, sizeof(struct MOCKINGBOARD), file);
+	fwrite(&speech, 1, sizeof(speech), file);
 }
 
 
 void MBLoadState(FILE * file)
 {
+	char tag[4] = { 0, 0, 0, 0 };
+
+	if ((fread(tag, 1, sizeof(tag), file) != sizeof(tag)) || (memcmp(tag, mbStateTag, sizeof(tag)) != 0))
+	{
+		// Old (or truncated) state: leave the board in its reset state
+		WriteLog("MB: Save state has no compatible Mockingboard data, resetting it.\n");
+		MBReset();
+		return;
+	}
+
 	if (fread(&mb[0], 1, sizeof(struct MOCKINGBOARD), file));
 	if (fread(&mb[1], 1, sizeof(struct MOCKINGBOARD), file));
+	if (fread(&speech, 1, sizeof(speech), file));
+	UpdateIRQ();
+}
+
+
+static bool IsSpeechAddress(uint16_t address)
+{
+	uint8_t offset = address & 0xFF;
+	return (offset >= 0x40) && (offset <= 0x47);
 }
 
 
 static uint8_t SlotPageR(uint16_t address)
 {
+	if (IsSpeechAddress(address))
+	{
+		NoteMBActivity();
+		return SSI263Read(address & 0x07);
+	}
+
 	uint8_t regNum = address & 0x0F;
 	uint8_t chipNum = (address & 0x80) >> 7;
 
@@ -104,6 +267,14 @@ static uint8_t SlotPageR(uint16_t address)
 
 static void SlotPageW(uint16_t address, uint8_t byte)
 {
+	if (IsSpeechAddress(address))
+	{
+		NoteMBActivity();
+		SSI263Write(address & 0x07, byte);
+		UpdateIRQ();
+		return;
+	}
+
 	uint8_t regNum = address & 0x0F;
 	uint8_t chipNum = (address & 0x80) >> 7;
 
@@ -115,5 +286,5 @@ void InstallMockingboard(uint8_t slot)
 {
 	SlotData mbDevice = { 0, 0, SlotPageR, SlotPageW, 0, 0 };
 	InstallSlotHandler(slot, &mbDevice);
+	MBReset();
 }
-

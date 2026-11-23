@@ -5,15 +5,33 @@
 // (C) 2018 Underground Software
 //
 // This was written mainly from the General Instruments datasheet for the 8910
-// part.  I would have used the one from MAME, but it was so poorly written and
-// so utterly incomprehensible that I decided to start from scratch to see if I
-// could do any better; and so here we are.  I *did* use a bit of code from
-// MAME's AY-3-8910 RNG, as it was just too neat not to use.  :-)
+// part, with the quirks of the real chip (period 0 acting as period 1, the
+// 17-bit noise LFSR, the 16-step shared envelope generator and the measured
+// DAC curve) taken from what's known about the actual silicon.
+//
+// How the chip is modelled:
+//
+// The AY divides its input clock (the Apple II's 1.0205 MHz PHI2, on the
+// Mockingboard) by 8 to make a "tick".  Everything runs from that tick:
+//
+//   Tone:     a counter counts ticks and flips the square wave whenever it
+//             reaches the 12-bit period (so f = clock / (16 * period)).
+//   Noise:    the noise counter flips a prescaler every time it reaches the
+//             5-bit period; the LFSR is shifted on every other flip (so the
+//             shift rate is clock / (16 * period)).
+//   Envelope: the envelope position steps every 2 * EP ticks, so a 16 step
+//             ramp takes 256 * EP clocks.
+//
+// The raw output changes only on tick boundaries, so we integrate it exactly
+// across each host sample period (a box filter) rather than point sampling
+// it.  That's what kills the harsh aliasing you get from high-pitched square
+// waves and from fast envelope "buzzer" bass notes when point sampling at
+// 48 kHz.
 //
 
 #include "vay8910.h"
 
-#include <string.h>			// for memset()
+#include <string.h>		// for memset()
 #include "log.h"
 #include "sound.h"
 
@@ -23,17 +41,31 @@ enum { AY_AFINE = 0, AY_ACOARSE, AY_BFINE, AY_BCOARSE, AY_CFINE, AY_CCOARSE,
 	AY_NOISEPER, AY_ENABLE, AY_AVOL, AY_BVOL, AY_CVOL, AY_EFINE, AY_ECOARSE,
 	AY_ESHAPE, AY_PORTA, AY_PORTB };
 
+// Number of CPU clocks per chip tick
+#define AY_CLOCKS_PER_TICK 8.0
+
+// Which bits of each register are actually implemented
+static const uint8_t regMask[16] = {
+	0xFF, 0x0F, 0xFF, 0x0F, 0xFF, 0x0F, 0x1F, 0xFF,
+	0x1F, 0x1F, 0x1F, 0xFF, 0xFF, 0x0F, 0xFF, 0xFF };
+
+// Measured AY-3-8910 DAC output levels (relative to full scale), as used by
+// MAME.  The curve is quite a bit steeper at the bottom than a simple 3 dB
+// per step ladder.  Define AY_USE_3DB_CURVE to get the old behavior back.
+static const float measuredVolume[16] = {
+	0.0000f, 0.0137f, 0.0205f, 0.0291f, 0.0423f, 0.0618f, 0.0847f, 0.1369f,
+	0.1691f, 0.2647f, 0.3527f, 0.4499f, 0.5704f, 0.6873f, 0.8482f, 1.0000f };
+
 // Class variable instantiation/initialization
 float VAY_3_8910::maxVolume = 8192.0f;
-float VAY_3_8910::normalizedVolume[16];// = {};
+float VAY_3_8910::normalizedVolume[16];
+
+bool logAYInternal = false;
 
 
 VAY_3_8910::VAY_3_8910()
 {
-	// Our normalized volume levels are from 0 to -48 dB, in 3 dB steps.
-	// N.B.: It's 3dB steps because those sound the best.  Dunno what it really
-	//       is, as nothing in the documentation tells you (it only says that
-	//       each channel's volume is normalized from 0 to 1.0V).
+#ifdef AY_USE_3DB_CURVE
 	float level = 1.0f;
 
 	for(int i=15; i>=0; i--)
@@ -50,33 +82,64 @@ VAY_3_8910::VAY_3_8910()
 	float vol0 = normalizedVolume[0];
 	float vol15 = normalizedVolume[15] - vol0;
 
-	for(int i=0; i<16; i++)
+	for(int i=0; i<16; i++) {
 		normalizedVolume[i] = (normalizedVolume[i] - vol0) / vol15;
-
-#if 0
-	WriteLog("\nRenormalized volume, level (max=%d):\n", (int)maxVolume);
-	for(int i=0; i<16; i++)
-		WriteLog("%lf, %d\n", normalizedVolume[i], (int)(normalizedVolume[i] * maxVolume));
-	WriteLog("\n");
+	}
+#else
+	for(int i=0; i<16; i++) {
+		normalizedVolume[i] = measuredVolume[i];
+	}
 #endif
+
+	Reset();
 }
 
 
 void VAY_3_8910::Reset(void)
 {
+	// The data bus and chip ID belong to whatever is attached to the chip,
+	// not the chip itself, so they survive a RESET
+	uint8_t savedData = data;
+	uint8_t savedID = id;
+
 	memset(this, 0, sizeof(struct VAY_3_8910));
-	prng = 1;	// Set correct PRNG seed
+	data = savedData;
+	id = savedID;
+	prng = 1;							// Set correct PRNG seed
+	noiseOut = false;
+	cyclesToTick = AY_CLOCKS_PER_TICK;
+	envRising = false;
+	// Tone outputs idle high would give a DC step on the very first note; the
+	// real chip powers up with them in an undefined state.  Low is fine.
 }
 
 
 void VAY_3_8910::WriteControl(uint8_t value)
 {
+	// Bit 2 is RESET (active low), bit 1 is BDIR, bit 0 is BC1.  BC2 is tied
+	// high on the Mockingboard, so the modes are:
+	//   BDIR BC1
+	//    0    0   inactive
+	//    0    1   read from PSG
+	//    1    0   write to PSG
+	//    1    1   latch address
 	if ((value & 0x04) == 0)
+	{
 		Reset();
-	else if ((value & 0x03) == 0x03)
+		return;
+	}
+
+	switch (value & 0x03)
+	{
+	case 0x03:
 		regLatch = data;
-	else if ((value & 0x03) == 0x02)
+		break;
+	case 0x02:
 		SetRegister();
+		break;
+	default:
+		break;
+	}
 }
 
 
@@ -86,275 +149,234 @@ void VAY_3_8910::WriteData(uint8_t value)
 }
 
 
+uint8_t VAY_3_8910::ReadRegister(void)
+{
+	if (regLatch > 0x0F) {
+		return 0x00;
+	}
+
+	// The I/O ports aren't connected to anything on the Mockingboard (they
+	// read back as inputs, i.e., pulled high).
+	if (regLatch >= AY_PORTA) {
+		return 0xFF;
+	}
+
+	return regs[regLatch];
+}
+
+
 void VAY_3_8910::SetRegister(void)
 {
-#if 0
-static char regname[16][32] = {
-	"AY_AFINE   ",
-	"AY_ACOARSE ",
-	"AY_BFINE   ",
-	"AY_BCOARSE ",
-	"AY_CFINE   ",
-	"AY_CCOARSE ",
-	"AY_NOISEPER",
-	"AY_ENABLE  ",
-	"AY_AVOL    ",
-	"AY_BVOL    ",
-	"AY_CVOL    ",
-	"AY_EFINE   ",
-	"AY_ECOARSE ",
-	"AY_ESHAPE  ",
-	"AY_PORTA   ",
-	"AY_PORTB   "
-};
-WriteLog("*** AY(%d) Reg: %s = $%02X\n", chipNum, regname[reg], value);
-#endif
-	uint16_t value = (uint16_t)data;
-
-	switch (regLatch)
-	{
-	case AY_AFINE:
-		// The square wave period is the passed in value times 16, so we handle
-		// that here.
-		period[0] = (period[0] & 0xF000) | (value << 4);
-		break;
-	case AY_ACOARSE:
-		period[0] = ((value & 0x0F) << 12) | (period[0] & 0xFF0);
-		break;
-	case AY_BFINE:
-		period[1] = (period[1] & 0xF000) | (value << 4);
-		break;
-	case AY_BCOARSE:
-		period[1] = ((value & 0x0F) << 12) | (period[1] & 0xFF0);
-		break;
-	case AY_CFINE:
-		period[2] = (period[2] & 0xF000) | (value << 4);
-		break;
-	case AY_CCOARSE:
-		period[2] = ((value & 0x0F) << 12) | (period[2] & 0xFF0);
-		break;
-	case AY_NOISEPER:
-		// Like the square wave period, the value is the what's passed * 16.
-		noisePeriod = (value & 0x1F) << 4;
-		break;
-	case AY_ENABLE:
-		toneEnable[0] = (value & 0x01 ? false : true);
-		toneEnable[1] = (value & 0x02 ? false : true);
-		toneEnable[2] = (value & 0x04 ? false : true);
-		noiseEnable[0] = (value & 0x08 ? false : true);
-		noiseEnable[1] = (value & 0x10 ? false : true);
-		noiseEnable[2] = (value & 0x20 ? false : true);
-		break;
-	case AY_AVOL:
-		volume[0]    = value & 0x0F;
-		envEnable[0] = (value & 0x10 ? true : false);
-
-		if (envEnable[0])
-		{
-			envCount[0]     = 0;
-			volume[0]       = (envAttack ? 0 : 15);
-			envDirection[0] = (envAttack ? 1 : -1);
-		}
-		break;
-	case AY_BVOL:
-		volume[1]    = value & 0x0F;
-		envEnable[1] = (value & 0x10 ? true : false);
-
-		if (envEnable[1])
-		{
-			envCount[1]     = 0;
-			volume[1]       = (envAttack ? 0 : 15);
-			envDirection[1] = (envAttack ? 1 : -1);
-		}
-		break;
-	case AY_CVOL:
-		volume[2]    = value & 0x0F;
-		envEnable[2] = (value & 0x10 ? true : false);
-
-		if (envEnable[2])
-		{
-			envCount[2]     = 0;
-			volume[2]       = (envAttack ? 0 : 15);
-			envDirection[2] = (envAttack ? 1 : -1);
-		}
-		break;
-	case AY_EFINE:
-		// The envelope period is 256 times the passed in value
-		envPeriod = (envPeriod & 0xFF0000) | (value << 8);
-		break;
-	case AY_ECOARSE:
-		envPeriod = (value << 16) | (envPeriod & 0xFF00);
-		break;
-	case AY_ESHAPE:
-		envAttack    = (value & 0x04 ? true : false);
-		envAlternate = (value & 0x02 ? true : false);
-		envHold      = (value & 0x01 ? true : false);
-
-		// If the Continue bit is *not* set, the Alternate bit is forced to the
-		// Attack bit, and Hold is forced on.
-		if (!(value & 0x08))
-		{
-			envAlternate = envAttack;
-			envHold = true;
-		}
-
-		// Reset all voice envelope counts...
-		for(int i=0; i<3; i++)
-		{
-			envCount[i]     = 0;
-			envDirection[i] = (envAttack ? 1 : -1);
-
-			// Only reset the volume if the envelope is enabled!
-			if (envEnable[i])
-				volume[i] = (envAttack ? 0 : 15);
-		}
-		break;
+	// Selecting a register above $0F means writes go nowhere
+	if (regLatch > 0x0F) {
+		return;
 	}
+
+	uint8_t value = data & regMask[regLatch];
+	regs[regLatch] = value;
+
+	if (regLatch == AY_ESHAPE)
+	{
+		// Writing the shape register (re)starts the envelope.  It does *not*
+		// happen when a volume register is written, even if that register's
+		// envelope bit is set; that was the cause of a lot of buzzing when
+		// a player re-wrote its volume registers every frame.
+		envCount = 0;
+		envPos = 0;
+		envRising = (value & 0x04) != 0;
+		envHolding = false;
+		envHoldLevel = 0;
+	}
+
+	UpdateLevel();
 }
 
 
 //
-// Generate one sample and quit
+// Recalculate the instantaneous output level of all three voices
 //
-bool logAYInternal = false;
-uint16_t VAY_3_8910::GetSample(void)
+void VAY_3_8910::UpdateLevel(void)
 {
-	uint16_t sample = 0;
+	uint8_t envVol;
 
-	// Number of cycles per second to run the PSG is the 6502 clock rate
-	// divided by the host sample rate
-	const static double exactCycles = APPLE2_CPU_CLOCK_HZ / (double)SAMPLE_RATE;
-	static double overflow = 0;
-
-	int fullCycles = (int)exactCycles;
-	overflow += exactCycles - (double)fullCycles;
-
-	if (overflow >= 1.0)
-	{
-		fullCycles++;
-		overflow -= 1.0;
+	if (envHolding) {
+		envVol = envHoldLevel;
+	} else {
+		envVol = (envRising ? envPos : 15 - envPos);
 	}
 
-	for(int i=0; i<fullCycles; i++)
-	{
-		for(int j=0; j<3; j++)
-		{
-			// Tone generators only run if the corresponding voice is enabled.
-			// N.B.: We also reject any period set that is less than 2.
-			if (toneEnable[j] && (period[j] > 16))
-			{
-				count[j]++;
+	int32_t level = 0;
 
-				// It's (period / 2) because one full period of a square wave
-				// is zero for half of its period and one for the other half!
-				if (count[j] > (period[j] / 2))
-				{
-					count[j] = 0;
-					state[j] = !state[j];
-				}
-			}
-
-			// Envelope generator only runs if the corresponding voice flag is
-			// enabled.
-			if (envEnable[j])
-			{
-				envCount[j]++;
-
-				// It's (EP / 16) because there are 16 volume steps in each EP.
-				if (envCount[j] > (envPeriod / 16))
-				{
-					// Attack 0 = \, 1 = / (attack lasts one EP)
-					// Alternate = mirror envelope's last attack
-					// Hold = run 1 EP, hold at level (Alternate XOR Attack)
-					envCount[j] = 0;
-
-					// We've hit a point where we need to make a change to the
-					// envelope's volume, so do it:
-					volume[j] += envDirection[j];
-
-					// If we hit the end of the EP, change the state of the
-					// envelope according to the envelope's variables.
-					if ((volume[j] > 15) || (volume[j] < 0))
-					{
-						// Hold means we set the volume to (Alternate XOR
-						// Attack) and stay there after the Attack EP.
-						if (envHold)
-						{
-							volume[j] = (envAttack != envAlternate ? 15: 0);
-							envDirection[j] = 0;
-						}
-						else
-						{
-							// If the Alternate bit is set, we mirror the
-							// Attack pattern; otherwise we reset it to the
-							// whatever level was set by the Attack bit.
-							if (envAlternate)
-							{
-								envDirection[j] = -envDirection[j];
-								volume[j] += envDirection[j];
-							}
-							else
-								volume[j] = (envAttack ? 0 : 15);
-						}
-					}
-				}
-			}
-		}
-
-		// Noise generator (the PRNG) runs all the time:
-		noiseCount++;
-
-		if (noiseCount > noisePeriod)
-		{
-			noiseCount = 0;
-
-			// The following is from MAME's AY-3-8910 code:
-			// The Pseudo Random Number Generator of the 8910 is a 17-bit shift
-			// register. The input to the shift register is bit0 XOR bit3 (bit0
-			// is the output). This was verified on AY-3-8910 and YM2149 chips.
-
-			// The following is a fast way to compute bit17 = bit0 ^ bit3.
-			// Instead of doing all the logic operations, we only check bit0,
-			// relying on the fact that after three shifts of the register,
-			// what now is bit3 will become bit0, and will invert, if
-			// necessary, bit14, which previously was bit17.
-			if (prng & 0x00001)
-			{
-				// This version is called the "Galois configuration".
-				prng ^= 0x24000;
-				// The noise wave *toggles* when a one shows up in bit0...
-				noiseState = !noiseState;
-			}
-
-			prng >>= 1;
-		}
-	}
-
-	// We mix channels A-C here into one sample, because the Mockingboard just
-	// sums the output of the AY-3-8910 by tying their lines together.
-	// We also handle the various cases (of which there are four) of mixing
-	// pure tones and "noise" tones together.
 	for(int i=0; i<3; i++)
 	{
-		// Set the volume level scaled by the maximum volume (which can be
-		// altered outside of this module).
-		int level = (int)(normalizedVolume[volume[i]] * maxVolume);
+		bool toneDisabled  = (regs[AY_ENABLE] & (1 << i)) != 0;
+		bool noiseDisabled = (regs[AY_ENABLE] & (8 << i)) != 0;
 
-		if (toneEnable[i] && !noiseEnable[i])
-			sample += (state[i] ? level : 0);
-		else if (!toneEnable[i] && noiseEnable[i])
-			sample += (noiseState ? level : 0);
-		else if (toneEnable[i] && noiseEnable[i])
-			sample += (state[i] & noiseState ? level : 0);
-		else if (!toneEnable[i] && !noiseEnable[i])
-			sample += level;
+		// Real chip: output = (tone OR tone-disable) AND (noise OR noise-
+		// disable).  With both disabled the output is just held high, which
+		// is how "digital" samples are played through the volume registers.
+		bool bit = (toneState[i] || toneDisabled) && (noiseOut || noiseDisabled);
+
+		uint8_t v = regs[AY_AVOL + i];
+		uint8_t vol = (v & 0x10 ? envVol : (v & 0x0F));
+		int32_t amp = (int32_t)(normalizedVolume[vol] * maxVolume);
+
+		// Each voice swings around zero (+/- half its level) rather than
+		// between zero and its level.  The Mockingboard's output is AC
+		// coupled, so the average level of a voice never reaches the speakers.
+		// Treating it as unipolar made every volume change shift the DC level
+		// of the whole mix, which turned each decaying drum hit into a big
+		// sub-audio swell (heard as the sound drifting away and coming back).
+		level += (bit ? amp : -amp) / 2;
 	}
+
+	curLevel = level;
+}
+
+
+//
+// Advance the chip by one tick (CPU clock / 8)
+//
+void VAY_3_8910::Tick(void)
+{
+	// Tone generators.  Period 0 acts like period 1.
+	for(int i=0; i<3; i++)
+	{
+		uint16_t period = regs[i * 2] | (regs[(i * 2) + 1] << 8);
+
+		if (period == 0) {
+			period = 1;
+		}
+
+		toneCount[i]++;
+
+		if (toneCount[i] >= period)
+		{
+			toneCount[i] = 0;
+			toneState[i] = !toneState[i];
+		}
+	}
+
+	// Noise generator.  The LFSR is shifted every other time the counter
+	// rolls over, which makes the shift rate clock / (16 * period).
+	uint8_t noisePeriod = regs[AY_NOISEPER];
+
+	if (noisePeriod == 0) {
+		noisePeriod = 1;
+	}
+
+	noiseCount++;
+
+	if (noiseCount >= noisePeriod)
+	{
+		noiseCount = 0;
+		noisePrescale = !noisePrescale;
+
+		if (!noisePrescale)
+		{
+			// From MAME's AY-3-8910: a 17-bit LFSR with taps on bits 0 and 3
+			// (Galois form); the output is bit 0 *after* the shift.
+			if (prng & 0x00001)
+				prng ^= 0x24000;
+
+			prng >>= 1;
+			noiseOut = (prng & 1) != 0;
+		}
+	}
+
+	// Envelope generator.  One step every 2 * EP ticks (EP of 0 acts as 1).
+	if (!envHolding)
+	{
+		uint32_t envPeriod = regs[AY_EFINE] | (regs[AY_ECOARSE] << 8);
+
+		// Unlike tone/noise periods, envelope period zero is half of period
+		// one on the AY-3-8910: one chip tick per envelope step, not two.
+		uint32_t envStepTicks = envPeriod ? (envPeriod * 2) : 1;
+
+		envCount++;
+
+		if (envCount >= envStepTicks)
+		{
+			envCount = 0;
+			envPos++;
+
+			if (envPos >= 16)
+			{
+				uint8_t shape = regs[AY_ESHAPE];
+				envPos = 0;
+
+				if (!(shape & 0x08))
+				{
+					// Continue = 0: one ramp, then silence
+					envHolding = true;
+					envHoldLevel = 0;
+				}
+				else if (shape & 0x01)
+				{
+					// Hold: stay at the end value of the ramp or, if
+					// Alternate is set, at its start value
+					bool endHigh = envRising;
+
+					if (shape & 0x02) {
+						endHigh = !endHigh;
+					}
+
+					envHolding = true;
+					envHoldLevel = (endHigh ? 15 : 0);
+				}
+				else if (shape & 0x02)
+				{
+					// Alternate: reverse the direction of the ramp.  The
+					// level at the boundary is repeated for one step, just
+					// like the real chip.
+					envRising = !envRising;
+				}
+				// else: simply repeat the same ramp
+			}
+		}
+	}
+
+	UpdateLevel();
+}
+
+
+//
+// Generate one sample and quit.  The return value is the average of the
+// chip's output over the sample period (so it's band-limited).
+//
+int32_t VAY_3_8910::GetSample(void)
+{
+	// Number of CPU cycles each host sample covers
+	const double window = APPLE2_CPU_CLOCK_HZ / (double)SAMPLE_RATE;
+
+	double remaining = window;
+	double sum = 0.0;
+
+	while (remaining > 0.0)
+	{
+		if (cyclesToTick <= remaining)
+		{
+			sum += cyclesToTick * (double)curLevel;
+			remaining -= cyclesToTick;
+			cyclesToTick = AY_CLOCKS_PER_TICK;
+			Tick();
+		}
+		else
+		{
+			sum += remaining * (double)curLevel;
+			cyclesToTick -= remaining;
+			remaining = 0.0;
+		}
+	}
+
+	int32_t sample = (int32_t)((sum / window) + 0.5);
 
 	if (logAYInternal)
 	{
-		WriteLog("    (%d) State A,B,C: %s %s %s, Sample: $%04X, P: $%X, $%X, $%X\n", id, (state[0] ? "1" : "0"), (state[1] ? "1" : "0"), (state[2] ? "1" : "0"), sample, period[0], period[1], period[2]);
+		WriteLog("    (%d) State A,B,C: %s %s %s, Sample: %d, P: $%X, $%X, $%X\n", id,
+			(toneState[0] ? "1" : "0"), (toneState[1] ? "1" : "0"), (toneState[2] ? "1" : "0"),
+			sample, regs[0] | (regs[1] << 8), regs[2] | (regs[3] << 8), regs[4] | (regs[5] << 8));
 	}
 
 	return sample;
 }
-

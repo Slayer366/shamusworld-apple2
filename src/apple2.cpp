@@ -53,6 +53,7 @@
 #include "log.h"
 #include "mmu.h"
 #include "mockingboard.h"
+#include "ssi263.h"
 #include "settings.h"
 #include "sound.h"
 #include "timing.h"
@@ -790,6 +791,8 @@ int main(int argc, char *argv[])
 
 	SetVolumePercent(settings.speakerVolume);
 	VAY_3_8910::maxVolume = 8192.0f * (settings.mockingboardVolume / 100.0f);
+	SpeechSetEnabled(settings.speechEnabled);
+	SpeechSetVolume(settings.speechVolume);
 
 	const char *commandLineHDImage = NULL;
 	const char *commandLineFloppyImage = NULL;
