@@ -67,6 +67,7 @@ void LoadSettings(void)
 	settings.autoStateSaving = GetValue("autoSaveState", false);
 	settings.enhancedDiskSpeed = GetValue("enhancedDiskSpeed", true);
 	settings.speakerVolume = GetPercentValue("speakerVolume", 75, 100);
+	settings.mockingboardEnabled = GetValue("mockingboardEnabled", true);
 	settings.mockingboardVolume = GetPercentValue("mockingboardVolume", 100, 1000);
 	settings.speechEnabled = GetValue("speechEnabled", true);
 	settings.speechVolume = GetPercentValue("speechVolume", 100, 400);
@@ -80,11 +81,14 @@ void LoadSettings(void)
 	strcpy(settings.hd[1], GetValue("harddrive2", ""));
 	strcpy(settings.autoStatePath, GetValue("autoStateFilename", "./apple2auto.state"));
 
-	settings.cardSlot[0] = GetValue("card1", 6);	// Disk ][
-	settings.cardSlot[1] = GetValue("card2", 0);	// Disk ][
-	settings.cardSlot[2] = GetValue("card3", 4);	// Mockingboard
-	settings.cardSlot[3] = GetValue("card4", 0);	// Mockingboard
-	settings.cardSlot[4] = GetValue("card5", 0);	// AHSSCSI
+	// The slot layout was a proof of concept for the config GUI but it was never
+	// actually set up to do anything and since it was also not exactly user friendly
+	// I (AAK) have disabled it in favor of simple toggle settings.
+//	settings.cardSlot[0] = GetValue("card1", 6);	// Disk ][
+//	settings.cardSlot[1] = GetValue("card2", 0);	// Disk ][
+//	settings.cardSlot[2] = GetValue("card3", 4);	// Mockingboard
+//	settings.cardSlot[3] = GetValue("card4", 5);	// Mockingboard
+//	settings.cardSlot[4] = GetValue("card5", 0);	// AHSSCSI
 
 	CheckForTrailingSlash(settings.disksPath);
 }
@@ -99,6 +103,7 @@ void SaveSettings(void)
 
 	SetValue("enhancedDiskSpeed", settings.enhancedDiskSpeed);
 	SetValue("speakerVolume", settings.speakerVolume);
+	SetValue("mockingboardEnabled", settings.mockingboardEnabled);
 	SetValue("mockingboardVolume", settings.mockingboardVolume);
 	SetValue("speechEnabled", settings.speechEnabled);
 	SetValue("speechVolume", settings.speechVolume);
@@ -117,11 +122,11 @@ void SaveSettings(void)
 	SetValue("disks", settings.disksPath);
 	SetValue("harddrive1", settings.hd[0]);
 	SetValue("harddrive2", settings.hd[1]);
-	SetValue("card1", settings.cardSlot[0]);
-	SetValue("card2", settings.cardSlot[1]);
-	SetValue("card3", settings.cardSlot[2]);
-	SetValue("card4", settings.cardSlot[3]);
-	SetValue("card5", settings.cardSlot[4]);
+//	SetValue("card1", settings.cardSlot[0]);
+//	SetValue("card2", settings.cardSlot[1]);
+//	SetValue("card3", settings.cardSlot[2]);
+//	SetValue("card4", settings.cardSlot[3]);
+//	SetValue("card5", settings.cardSlot[4]);
 
 	UpdateConfigFile();
 }

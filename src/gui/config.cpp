@@ -40,8 +40,8 @@
 static SDL_Texture * window = NULL;
 static SDL_Texture * hardDriveIcon = NULL;
 //static uint32_t windowPixels[C_WIDTH * C_HEIGHT];
-static SDL_Texture * cardTex[3] = { 0 };
-static SDL_Texture * cardBay = NULL;
+//static SDL_Texture * cardTex[3] = { 0 };
+//static SDL_Texture * cardBay = NULL;
 bool Config::showWindow = false;
 
 std::vector<void *> objList;
@@ -63,6 +63,7 @@ static const char cb1Text[] = "Automatically save state on exit";
 static const char cb2Text[] = "Enable two-player controller support";
 static const char cb3Text[] = "Run Apple2 in full screen mode";
 //static const char cb4Text[] = "Automatically switch to Apple ][ mode for games that require it";
+static const char cb5Text[] = "Enable Mockingboard support";
 static const char restartNote[] = "NOTE: Some settings require an emulator restart.";
 //static const char cbnText[] = "Don't check this box";
 //static const char le1Text[] = "HD1 location:";
@@ -177,6 +178,7 @@ void Config::Init(SDL_Renderer * renderer)
 
 	hardDriveIcon = GUI::CreateTexture(renderer, &hard_drive_icon);
 
+/* (were) Card Slot draggable labeled items
 	for(int t=0; t<3; t++)
 	{
 		cardTex[t] = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA8888,
@@ -223,7 +225,7 @@ void Config::Init(SDL_Renderer * renderer)
 		GUI::DrawBox(renderer, (FONT_WIDTH * 3) - 4, (FONT_HEIGHT * (t + 1)) + 3, 96, 5, 0xFF, 0xFF, 0xFF);
 		GUI::DrawCharArray(renderer, slotNum[t], 120, (FONT_HEIGHT * (t + 1)) + 3, 5, 5, 0xFF, 0xFF, 0xFF);
 	}
-
+*/
 	SDL_SetRenderTarget(renderer, NULL);
 
 	objList.push_back(new CheckBox(1, 1, &settings.autoStateSaving, cb1Text));
@@ -231,15 +233,18 @@ void Config::Init(SDL_Renderer * renderer)
 	objList.push_back(new CheckBox(1, 2, &settings.twoJoysticks, cb2Text));
 	objList.push_back(new CheckBox(1, 3, &settings.fullscreen, cb3Text));
 //	objList.push_back(new CheckBox(1, 4, &cb4Checked, cb4Text));
+	objList.push_back(new CheckBox(1, 5, &settings.mockingboardEnabled, cb5Text));
 
 //	objList.push_back(new CheckBox(1, 27, &cbnChecked, cbnText));
 
 //	objList.push_back(new LineEdit(1, 6, le1, 48, le1Text));
+/*
 	objList.push_back(new Draggable(1 * FONT_WIDTH, 8 * FONT_HEIGHT, 96, FONT_HEIGHT, &settings.cardSlot[0], cardTex[0]));
 	objList.push_back(new Draggable(1 * FONT_WIDTH, 9 * FONT_HEIGHT, 96, FONT_HEIGHT, &settings.cardSlot[1], cardTex[0]));
 	objList.push_back(new Draggable(1 * FONT_WIDTH, 10 * FONT_HEIGHT, 96, FONT_HEIGHT, &settings.cardSlot[2], cardTex[1]));
 	objList.push_back(new Draggable(1 * FONT_WIDTH, 11 * FONT_HEIGHT, 96, FONT_HEIGHT, &settings.cardSlot[3], cardTex[1]));
 	objList.push_back(new Draggable(1 * FONT_WIDTH, 12 * FONT_HEIGHT, 96, FONT_HEIGHT, &settings.cardSlot[4], cardTex[2]));
+*/
 }
 
 
@@ -573,14 +578,15 @@ void Config::DrawElements(SDL_Renderer * renderer)
 	SDL_SetRenderDrawColor(renderer, 0x7F, 0x3F, 0x00, 0xEF);
 	SDL_RenderClear(renderer);
 
+/* (was) Card-slot bay graphic
 //	SDL_Rect cbRect = { 108, FONT_HEIGHT * 7, 123, 99 };
 	SDL_Rect cbRect = { 108, FONT_HEIGHT * 7, 134, 110 };
 	SDL_RenderCopy(renderer, cardBay, NULL, &cbRect);
-
+*/
 	// Display note that some settings may require restarting the emulator.
 	const int noteColumn = (C_WIDTH / FONT_WIDTH - (int)strlen(restartNote)) / 2;
 //	GUI::DrawString(renderer, noteColumn, 5, restartNote);
-	GUI::DrawStringColor(renderer, noteColumn, 5, restartNote, 0x10, 0xFF, 0xFF);
+	GUI::DrawStringColor(renderer, noteColumn, 7, restartNote, 0x10, 0xFF, 0xFF);
 
 	std::vector<void *>::iterator i;
 

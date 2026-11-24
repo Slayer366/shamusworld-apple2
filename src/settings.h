@@ -33,6 +33,7 @@ struct Settings
 	bool autoStateSaving;		// Auto-state loading/saving on entry/exit
 	bool enhancedDiskSpeed;		// Run faster than real time while the floppy is being read/written
 	int speakerVolume;			// Apple II speaker volume (0-100 percent)
+	bool mockingboardEnabled;	// Mockingboards (enable in slots 4 and 5)
 	int mockingboardVolume;		// Mockingboard volume (percent of the internal default)
 	bool speechEnabled;			// Mockingboard speech (SSI-263 and SC-01, auto detected)
 	int speechVolume;			// Speech volume (percent of the internal default)
@@ -49,7 +50,7 @@ struct Settings
 	char hd[2][MAX_PATH + 1];
 
 	// Card slots
-	uint8_t cardSlot[5];		// 0-1 = Disk ][, 2-3 = Mockingboard, 4 = AHSSCSI
+//	uint8_t cardSlot[5];		// 0-1 = Disk ][, 2-3 = Mockingboard, 4 = AHSSCSI
 };
 
 // Render types
