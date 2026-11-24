@@ -28,7 +28,8 @@
 #include "log.h"
 
 
-MOCKINGBOARD mb[2];
+MOCKINGBOARD mb[MB_MAX_BOARDS];
+static bool boardInstalled[MB_MAX_BOARDS] = { false, false };
 
 // Recent Mockingboard register activity keeps disk turbo off (so music keeps
 // its tempo).  An idle board does not hold turbo back.
@@ -63,7 +64,7 @@ static bool AYHasAudibleOutput(const VAY_3_8910 &ay)
 
 // Tags the Mockingboard section of a save state so that an older save state
 // (which has a different layout) gets ignored instead of being misread.
-static const char mbStateTag[4] = { 'M', 'B', '0', '4' };
+static const char mbStateTag[4] = { 'M', 'B', '0', '5' };
 
 static void NoteMBActivity(void)
 {
@@ -83,8 +84,11 @@ bool MBIsActive(void)
 	// player has not touched the VIA in the last 100 ms. Otherwise disk turbo
 	// discards the generated samples and the music (and speaker mix) repeatedly
 	// fades out and returns when the next register write happens.
-	if (AYHasAudibleOutput(mb[0].ay[0]) || AYHasAudibleOutput(mb[0].ay[1])) {
-		return true;
+	for (int board = 0; board < MB_MAX_BOARDS; board++)
+	{
+		if (boardInstalled[board] && (AYHasAudibleOutput(mb[board].ay[0]) || AYHasAudibleOutput(mb[board].ay[1]))) {
+			return true;
+		}
 	}
 
 	return mbActivitySeen && ((mainCPU.clock - lastMBActivityCycle) < MB_ACTIVITY_TIMEOUT);
@@ -98,15 +102,27 @@ bool MBIsActive(void)
 //
 static void UpdateIRQ(void)
 {
-	if (mb[0].via[0].IrqActive() || mb[0].via[1].IrqActive())
+//	if (mb[0].via[0].IrqActive() || mb[0].via[1].IrqActive())
+	bool irq = false;
+
+	for (int board = 0; board < MB_MAX_BOARDS; board++)
+	{
+		if (boardInstalled[board] && (mb[board].via[0].IrqActive() || mb[board].via[1].IrqActive())) {
+			irq = true;
+		}
+	}
+
+	if (irq) {
 		mainCPU.cpuFlags |= V65C02_ASSERT_LINE_IRQ;
-	else
+	} else {
 		mainCPU.cpuFlags &= ~V65C02_ASSERT_LINE_IRQ;
+	}
 }
 
 
 void MBReset(void)
 {
+/*
 	mb[0].via[0].id = 0;
 	mb[0].via[1].id = 1;
 	mb[0].ay[0].id = 0;
@@ -115,6 +131,20 @@ void MBReset(void)
 	mb[0].via[1].Reset();
 	mb[0].ay[0].Reset();
 	mb[0].ay[1].Reset();
+*/
+	for (int board = 0; board < MB_MAX_BOARDS; board++)
+	{
+		// (The chip ids are only used for logging: 0/1 = first board's chips,
+		// 2/3 = second board's)
+		mb[board].via[0].id = (board * 2) + 0;
+		mb[board].via[1].id = (board * 2) + 1;
+		mb[board].ay[0].id = (board * 2) + 0;
+		mb[board].ay[1].id = (board * 2) + 1;
+		mb[board].via[0].Reset();
+		mb[board].via[1].Reset();
+		mb[board].ay[0].Reset();
+		mb[board].ay[1].Reset();
+	}
 	SpeechReset();
 	UpdateIRQ();
 }
@@ -123,10 +153,10 @@ void MBReset(void)
 //
 // Push the state of a 6522's port lines to its AY-3-8910
 //
-static void UpdateAY(int chipNum)
+static void UpdateAY(int board, int chipNum)
 {
-	V6522VIA & via = mb[0].via[chipNum];
-	VAY_3_8910 & ay = mb[0].ay[chipNum];
+	V6522VIA & via = mb[board].via[chipNum];
+	VAY_3_8910 & ay = mb[board].ay[chipNum];
 	uint8_t control = via.orb & via.ddrb;
 
 	ay.WriteData(via.ora & via.ddra);
@@ -152,10 +182,10 @@ static bool IsSC01Mode(const V6522VIA & via)
 }
 
 
-void MBWrite(int chipNum, uint8_t reg, uint8_t byte)
+static void MBWrite(int board, int chipNum, uint8_t reg, uint8_t byte)
 {
 	NoteMBActivity();
-	V6522VIA & via = mb[0].via[chipNum];
+	V6522VIA & via = mb[board].via[chipNum];
 	via.Write(reg, byte);
 
 	switch (reg & 0x0F)
@@ -165,11 +195,11 @@ void MBWrite(int chipNum, uint8_t reg, uint8_t byte)
 		// is feeding an SC-01 rather than an AY-3-8910
 		if (IsSC01Mode(via))
 		{
-			SC01Write(chipNum, via.orb);
+			SC01Write(board, chipNum, via.orb);
 			break;
 		}
 
-		UpdateAY(chipNum);
+		UpdateAY(board, chipNum);
 		break;
 	case 0x01:
 	case 0x02:
@@ -177,13 +207,13 @@ void MBWrite(int chipNum, uint8_t reg, uint8_t byte)
 		// In SC-01 mode, DDRB is part of the interface-detection condition;
 		// do not accidentally send the same write to the AY.
 		if (!IsSC01Mode(via)) {
-			UpdateAY(chipNum);
+			UpdateAY(board, chipNum);
 		}
 		break;
 	case 0x0F:
 	case 0x03:
 		// Port A is the AY's data bus
-		mb[0].ay[chipNum].WriteData(via.ora & via.ddra);
+		mb[board].ay[chipNum].WriteData(via.ora & via.ddra);
 		break;
 	}
 
@@ -191,10 +221,10 @@ void MBWrite(int chipNum, uint8_t reg, uint8_t byte)
 }
 
 
-uint8_t MBRead(int chipNum, uint8_t reg)
+static uint8_t MBRead(int board, int chipNum, uint8_t reg)
 {
 	NoteMBActivity();
-	uint8_t value = mb[0].via[chipNum].Read(reg);
+	uint8_t value = mb[board].via[chipNum].Read(reg);
 
 	// Reading registers can clear interrupt flags
 	UpdateIRQ();
@@ -208,9 +238,17 @@ void MBRun(uint16_t cycles)
 	if (mainCPU.cpuFlags & V65C02_ASSERT_LINE_RESET)
 		MBReset();
 
-	mb[0].via[0].Run(cycles);
-	mb[0].via[1].Run(cycles);
-	SpeechRun(cycles);		// May raise a flag on the second 6522
+	for (int board = 0; board < MB_MAX_BOARDS; board++)
+	{
+		if (!boardInstalled[board]) {
+			continue;
+		}
+
+		mb[board].via[0].Run(cycles);
+		mb[board].via[1].Run(cycles);
+	}
+
+	SpeechRun(cycles);		// May raise flags on the 6522s
 	UpdateIRQ();
 }
 
@@ -220,7 +258,8 @@ void MBSaveState(FILE * file)
 	fwrite(mbStateTag, 1, sizeof(mbStateTag), file);
 	fwrite(&mb[0], 1, sizeof(struct MOCKINGBOARD), file);
 	fwrite(&mb[1], 1, sizeof(struct MOCKINGBOARD), file);
-	fwrite(&speech, 1, sizeof(speech), file);
+//	fwrite(&speech, 1, sizeof(speech), file);
+	fwrite(speech, 1, sizeof(speech), file);
 }
 
 
@@ -238,7 +277,8 @@ void MBLoadState(FILE * file)
 
 	if (fread(&mb[0], 1, sizeof(struct MOCKINGBOARD), file));
 	if (fread(&mb[1], 1, sizeof(struct MOCKINGBOARD), file));
-	if (fread(&speech, 1, sizeof(speech), file));
+//	if (fread(&speech, 1, sizeof(speech), file));
+	if (fread(speech, 1, sizeof(speech), file));
 	UpdateIRQ();
 }
 
@@ -250,27 +290,32 @@ static bool IsSpeechAddress(uint16_t address)
 }
 
 
-static uint8_t SlotPageR(uint16_t address)
+// Each board needs its own pair of slot handlers (the MMU's handler interface
+// doesn't pass a context along), so they're templates on the board number.
+template <int BOARD> static uint8_t SlotPageR(uint16_t address)
 {
 	if (IsSpeechAddress(address))
 	{
 		NoteMBActivity();
-		return SSI263Read(address & 0x07);
+//		return SSI263Read(address & 0x07);
+		return SSI263Read(BOARD, address & 0x07);
 	}
 
 	uint8_t regNum = address & 0x0F;
 	uint8_t chipNum = (address & 0x80) >> 7;
 
-	return MBRead(chipNum, regNum);
+//	return MBRead(chipNum, regNum);
+	return MBRead(BOARD, chipNum, regNum);
 }
 
 
-static void SlotPageW(uint16_t address, uint8_t byte)
+template <int BOARD> static void SlotPageW(uint16_t address, uint8_t byte)
 {
 	if (IsSpeechAddress(address))
 	{
 		NoteMBActivity();
-		SSI263Write(address & 0x07, byte);
+//		SSI263Write(address & 0x07, byte);
+		SSI263Write(BOARD, address & 0x07, byte);
 		UpdateIRQ();
 		return;
 	}
@@ -278,13 +323,49 @@ static void SlotPageW(uint16_t address, uint8_t byte)
 	uint8_t regNum = address & 0x0F;
 	uint8_t chipNum = (address & 0x80) >> 7;
 
-	MBWrite(chipNum, regNum, byte);
+//	MBWrite(chipNum, regNum, byte);
+	MBWrite(BOARD, chipNum, regNum, byte);
 }
 
 
-void InstallMockingboard(uint8_t slot)
+//
+// Get one sample from every AY chip of every installed board.  The first AY
+// chip of each board goes to the left channel and the second to the right.
+// (Uninstalled boards cost nothing.)
+//
+void MBGetSamples(int32_t * left, int32_t * right)
 {
-	SlotData mbDevice = { 0, 0, SlotPageR, SlotPageW, 0, 0 };
+	int32_t l = 0, r = 0;
+
+	for (int board = 0; board < MB_MAX_BOARDS; board++)
+	{
+		if (!boardInstalled[board]) {
+			continue;
+		}
+
+		l += mb[board].ay[0].GetSample();
+		r += mb[board].ay[1].GetSample();
+	}
+
+	*left = l;
+	*right = r;
+}
+
+
+bool MBInstalled(void)
+{
+	return boardInstalled[0] || boardInstalled[1];
+}
+
+void InstallMockingboard(uint8_t slot, int board)
+{
+//	SlotData mbDevice = { 0, 0, SlotPageR, SlotPageW, 0, 0 };
+	if ((board < 0) || (board >= MB_MAX_BOARDS)) {
+		return;
+	}
+
+	SlotData mbDevice = { 0, 0, (board == 0 ? SlotPageR<0> : SlotPageR<1>), (board == 0 ? SlotPageW<0> : SlotPageW<1>), 0, 0 };
 	InstallSlotHandler(slot, &mbDevice);
+	boardInstalled[board] = true;
 	MBReset();
 }

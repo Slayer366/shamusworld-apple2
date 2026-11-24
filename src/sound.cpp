@@ -319,8 +319,10 @@ void WriteSampleToBuffer(bool discardOutput)
 {
 	// Always step the AYs so they stay in sync with the CPU, even if we
 	// throw the result away.
-	int32_t ayLeft = mb[0].ay[0].GetSample();
-	int32_t ayRight = mb[0].ay[1].GetSample();
+//	int32_t ayLeft = mb[0].ay[0].GetSample();
+//	int32_t ayRight = mb[0].ay[1].GetSample();
+	int32_t ayLeft, ayRight;
+	MBGetSamples(&ayLeft, &ayRight);
 
 	if (discardOutput) {
 		return;

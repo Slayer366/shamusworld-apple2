@@ -39,7 +39,9 @@ struct SpeechChip
 	double position;		// Current position in the phoneme
 };
 
-extern SpeechChip speech;
+// One speech chip set per Mockingboard (slot 4 = board 0, slot 5 = board 1)
+#define SPEECH_MAX_BOARDS 2
+extern SpeechChip speech[SPEECH_MAX_BOARDS];
 
 // Exported functions
 void SpeechReset(void);
@@ -47,12 +49,11 @@ void SpeechSetEnabled(bool enabled);
 void SpeechSetVolume(int percent);
 bool SpeechIsActive(void);
 
-uint8_t SSI263Read(uint8_t reg);
-void SSI263Write(uint8_t reg, uint8_t value);
-void SC01Write(uint8_t chip, uint8_t value);
+uint8_t SSI263Read(int board, uint8_t reg);
+void SSI263Write(int board, uint8_t reg, uint8_t value);
+void SC01Write(int board, uint8_t chip, uint8_t value);
 
 void SpeechRun(uint16_t cycles);
 int32_t SpeechGetSample(void);
 
 #endif	// __SSI263_H__
-

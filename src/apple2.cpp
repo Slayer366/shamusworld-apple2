@@ -860,7 +860,14 @@ int main(int argc, char *argv[])
 
 	// Install devices in slots
 	InstallFloppy(SLOT6);
-	InstallMockingboard(SLOT4);
+
+	// Install Mockingboards in slots 4 and 5
+	if (settings.mockingboardEnabled)
+	{
+		InstallMockingboard(SLOT4, 0);
+		InstallMockingboard(SLOT5, 1);
+	}
+
 //	InstallHardDrive(SLOT7);
 	bool hdImageOK = InstallHardDrive(SLOT7, commandLineHDImage, commandLineFloppyImage != NULL);
 

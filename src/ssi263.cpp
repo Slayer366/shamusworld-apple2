@@ -29,7 +29,7 @@
 // dragging between words (in 22050 Hz samples).
 #define PAUSE_SAMPLES	400
 
-SpeechChip speech;
+SpeechChip speech[SPEECH_MAX_BOARDS];
 
 static bool speechEnabled = true;
 static float speechGain = 1.0f;
@@ -109,8 +109,11 @@ static const uint8_t votrax2SSI263[64] =
 
 void SpeechReset(void)
 {
-	memset(&speech, 0, sizeof(speech));
-	speech.owner = 1;
+	memset(speech, 0, sizeof(speech));
+
+	for (int board = 0; board < SPEECH_MAX_BOARDS; board++) {
+		speech[board].owner = 1;
+	}
 }
 
 
@@ -119,14 +122,19 @@ void SpeechSetEnabled(bool enabled)
 	speechEnabled = enabled;
 
 	if (!enabled)
-		speech.active = false;
+	{
+		for (int board = 0; board < SPEECH_MAX_BOARDS; board++) {
+			speech[board].active = false;
+		}
+	}
 }
 
 
 void SpeechSetVolume(int percent)
 {
-	if (percent < 0)
+	if (percent < 0) {
 		percent = 0;
+	}
 
 	speechGain = (float)percent / 100.0f;
 }
@@ -134,15 +142,23 @@ void SpeechSetVolume(int percent)
 
 bool SpeechIsActive(void)
 {
-	return speech.active;
+	for (int board = 0; board < SPEECH_MAX_BOARDS; board++)
+	{
+		if (speech[board].active) {
+			return true;
+		}
+	}
+
+	return false;
 }
 
 
 //
 // Start playing a phoneme (using the SSI-263 numbering)
 //
-static void StartPhoneme(uint8_t phoneme, bool fromSC01)
+static void StartPhoneme(int board, uint8_t phoneme, bool fromSC01)
 {
+	SpeechChip & speech = ::speech[board];
 	phoneme &= PHONEME_MASK;
 
 	speech.active = true;
@@ -170,9 +186,10 @@ static void StartPhoneme(uint8_t phoneme, bool fromSC01)
 //
 // A phoneme finished playing: raise the "ready for more" signal
 //
-static void FinishPhoneme(void)
+static void FinishPhoneme(int board)
 {
-	V6522VIA & via = mb[0].via[speech.owner];
+	SpeechChip & speech = ::speech[board];
+	V6522VIA & via = mb[board].via[speech.owner];
 
 	speech.active = false;
 
@@ -195,22 +212,25 @@ static void FinishPhoneme(void)
 }
 
 
-uint8_t SSI263Read(uint8_t /*reg*/)
+uint8_t SSI263Read(int board, uint8_t /*reg*/)
 {
 	if (!speechEnabled)
 		return 0;
 
 	// Regardless of register, just return A/!R in bit 7
-	return (speech.mode & 1) << 7;
+//	return (speech.mode & 1) << 7;
+	return (speech[board].mode & 1) << 7;
 }
 
 
-void SSI263Write(uint8_t reg, uint8_t value)
+void SSI263Write(int board, uint8_t reg, uint8_t value)
 {
-	if (!speechEnabled)
+	if (!speechEnabled) {
 		return;
+	}
 
-	V6522VIA & via = mb[0].via[1];
+	SpeechChip & speech = ::speech[board];
+	V6522VIA & via = mb[board].via[1];
 
 	switch (reg & 0x07)
 	{
@@ -221,7 +241,7 @@ void SSI263Write(uint8_t reg, uint8_t value)
 		speech.mode &= ~1;
 		speech.durPhon = value;
 		speech.owner = 1;
-		StartPhoneme(value, false);
+		StartPhoneme(board, value, false);
 		break;
 
 	case SSI_INFLECT:
@@ -255,17 +275,21 @@ void SSI263Write(uint8_t reg, uint8_t value)
 // The SC-01 is fed through port B of the second 6522: a six bit phoneme (and
 // two bits of inflection, which we ignore).
 //
-void SC01Write(uint8_t chip, uint8_t value)
+void SC01Write(int board, uint8_t chip, uint8_t value)
 {
 	if (!speechEnabled) {
 		return;
 	}
 
 	// !A/R: acknowledge receipt of phoneme data (the signal goes low)
-	mb[0].via[chip].ClearFlag(VIA_IRQ_CB1);
-	speech.owner = chip;
+//	mb[0].via[chip].ClearFlag(VIA_IRQ_CB1);
+//	speech.owner = chip;
 
-	StartPhoneme(votrax2SSI263[value & PHONEME_MASK], true);
+//	StartPhoneme(votrax2SSI263[value & PHONEME_MASK], true);
+	mb[board].via[chip].ClearFlag(VIA_IRQ_CB1);
+	speech[board].owner = chip;
+
+	StartPhoneme(board, votrax2SSI263[value & PHONEME_MASK], true);
 }
 
 
@@ -274,34 +298,80 @@ void SC01Write(uint8_t chip, uint8_t value)
 //
 void SpeechRun(uint16_t cycles)
 {
-	if (!speech.active)
+/*
+	if (!speech.active) {
 		return;
+	}
 
 	speech.position += (double)cycles * ((double)SSI263_SAMPLE_RATE / APPLE2_CPU_CLOCK_HZ);
 
-	if (speech.position >= (double)speech.length)
+	if (speech.position >= (double)speech.length) {
 		FinishPhoneme();
+	}
+*/
+	for (int board = 0; board < SPEECH_MAX_BOARDS; board++)
+	{
+		SpeechChip & chip = speech[board];
+
+		if (!chip.active) {
+			continue;
+		}
+
+		chip.position += (double)cycles * ((double)SSI263_SAMPLE_RATE / APPLE2_CPU_CLOCK_HZ);
+
+		if (chip.position >= (double)chip.length) {
+			FinishPhoneme(board);
+		}
+	}
 }
 
 
 //
 // Get the current speech output sample (signed, in host output range).
 // The 22050 Hz recording is linearly interpolated up to the host rate.
+// Both boards' speech chips are mixed together.
 //
 int32_t SpeechGetSample(void)
 {
-	if (!speech.active || speech.silent)
+/*
+	if (!speech.active || speech.silent) {
 		return 0;
+	}
 
 	uint32_t index = (uint32_t)speech.position;
 
-	if (index >= speech.length)
+	if (index >= speech.length) {
 		return 0;
+	}
 
 	float fraction = (float)(speech.position - (double)index);
 	float s0 = (float)ssi263PhonemeData[speech.offset + index];
 	float s1 = (index + 1 < speech.length ? (float)ssi263PhonemeData[speech.offset + index + 1] : 0.0f);
 
 	return (int32_t)((s0 + ((s1 - s0) * fraction)) * speechGain);
-}
+*/
+	float total = 0.0f;
 
+	for (int board = 0; board < SPEECH_MAX_BOARDS; board++)
+	{
+		const SpeechChip & chip = speech[board];
+
+		if (!chip.active || chip.silent) {
+			continue;
+		}
+
+		uint32_t index = (uint32_t)chip.position;
+
+		if (index >= chip.length) {
+			continue;
+		}
+
+		float fraction = (float)(chip.position - (double)index);
+		float s0 = (float)ssi263PhonemeData[chip.offset + index];
+		float s1 = (index + 1 < chip.length ? (float)ssi263PhonemeData[chip.offset + index + 1] : 0.0f);
+
+		total += s0 + ((s1 - s0) * fraction);
+	}
+
+	return (int32_t)(total * speechGain);
+}
