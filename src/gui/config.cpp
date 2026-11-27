@@ -64,6 +64,7 @@ static const char cb2Text[] = "Enable two-player controller support";
 static const char cb3Text[] = "Run Apple2 in full screen mode";
 //static const char cb4Text[] = "Automatically switch to Apple ][ mode for games that require it";
 static const char cb5Text[] = "Enable Mockingboard support";
+static const char cb6Text[] = "Enable Mouse Card support";
 static const char restartNote[] = "NOTE: Some settings require an emulator restart.";
 //static const char cbnText[] = "Don't check this box";
 //static const char le1Text[] = "HD1 location:";
@@ -234,6 +235,7 @@ void Config::Init(SDL_Renderer * renderer)
 	objList.push_back(new CheckBox(1, 3, &settings.fullscreen, cb3Text));
 //	objList.push_back(new CheckBox(1, 4, &cb4Checked, cb4Text));
 	objList.push_back(new CheckBox(1, 5, &settings.mockingboardEnabled, cb5Text));
+	objList.push_back(new CheckBox(1, 6, &settings.mouseCardEnabled, cb6Text));
 
 //	objList.push_back(new CheckBox(1, 27, &cbnChecked, cbnText));
 
@@ -308,6 +310,17 @@ void Config::MouseDown(int32_t x, int32_t y, uint32_t buttons)
 			if (cb->hovered)
 			{
 				*(cb->state) = !(*(cb->state));
+
+				// The Mouse Card and first Mockingboard share slot 4.  Enabling
+				// either one disables the other; either may still be turned off.
+				if (cb->state == &settings.mockingboardEnabled && settings.mockingboardEnabled)
+				{
+					settings.mouseCardEnabled = false;
+				}
+				else if (cb->state == &settings.mouseCardEnabled && settings.mouseCardEnabled)
+				{
+					settings.mockingboardEnabled = false;
+				}
 
 				// Enabling two-player controller support also enables joystick input.
 				// Disabling two-player support must not disable joystick input.
@@ -586,7 +599,7 @@ void Config::DrawElements(SDL_Renderer * renderer)
 	// Display note that some settings may require restarting the emulator.
 	const int noteColumn = (C_WIDTH / FONT_WIDTH - (int)strlen(restartNote)) / 2;
 //	GUI::DrawString(renderer, noteColumn, 5, restartNote);
-	GUI::DrawStringColor(renderer, noteColumn, 7, restartNote, 0x10, 0xFF, 0xFF);
+	GUI::DrawStringColor(renderer, noteColumn, 8, restartNote, 0x10, 0xFF, 0xFF);
 
 	std::vector<void *>::iterator i;
 

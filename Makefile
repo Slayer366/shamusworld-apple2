@@ -125,6 +125,7 @@ OBJS = \
 	obj/log.o             \
 	obj/mmu.o             \
 	obj/mockingboard.o    \
+	obj/mousecard.o       \
 	obj/settings.o        \
 	obj/ssi263.o          \
 	obj/ssi263phonemes.o  \

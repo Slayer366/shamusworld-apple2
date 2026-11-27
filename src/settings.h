@@ -33,6 +33,7 @@ struct Settings
 	bool autoStateSaving;		// Auto-state loading/saving on entry/exit
 	bool enhancedDiskSpeed;		// Run faster than real time while the floppy is being read/written
 	int speakerVolume;			// Apple II speaker volume (0-100 percent)
+	bool mouseCardEnabled;		// Apple Mouse Interface Card
 	bool mockingboardEnabled;	// Mockingboards (enable in slots 4 and 5)
 	int mockingboardVolume;		// Mockingboard volume (percent of the internal default)
 	bool speechEnabled;			// Mockingboard speech (SSI-263 and SC-01, auto detected)
