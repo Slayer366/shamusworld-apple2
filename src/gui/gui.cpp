@@ -30,6 +30,7 @@
 //#include "font10pt.h"
 #include "font13pt.h"
 #include "log.h"
+#include "mousecard.h"
 #include "video.h"
 
 // Icons, in GIMP "C" format
@@ -398,7 +399,12 @@ void GUI::MouseMove(int32_t x, int32_t y, uint32_t buttons)
 	{
 		iconSelected = -1;
 
-		if (x > SIDEBAR_X_POS)
+		// While the Apple software is using the mouse, only the very edge of the
+		// window summons the sidebar, so that the Apple pointer can still get to
+		// the right hand side of the screen
+		int sidebarTrigger = (MouseCardIsActive() ? VIRTUAL_SCREEN_WIDTH - 1 - MOUSE_EDGE_MARGIN : SIDEBAR_X_POS);
+
+		if (x > sidebarTrigger)
 		{
 //printf("GUI: sidebar showing (x = %i)...\n", x);
 			sidebarState = SBS_SHOWING;
