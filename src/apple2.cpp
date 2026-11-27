@@ -53,6 +53,7 @@
 #include "log.h"
 #include "mmu.h"
 #include "mockingboard.h"
+#include "mousecard.h"
 #include "ssi263.h"
 #include "settings.h"
 #include "sound.h"
@@ -131,6 +132,18 @@ static void AppleTimer(uint16_t);
 // Local timer callback functions
 
 static void FrameCallback(void);
+
+// Is the host mouse captured for relative movement?
+static bool relativeMouse = false;
+static float relativeAccumX = 0.0f, relativeAccumY = 0.0f;
+
+// The sidebar and the GUI windows take the mouse away from the Apple.  Note that
+// this is evaluated on the event thread only.
+static bool GUIHasMouse(void)
+{
+	return (GUI::sidebarState == SBS_SHOWN) || (GUI::sidebarState == SBS_SHOWING) || DiskSelector::showWindow || Config::showWindow;
+}
+
 static void BlinkTimer(void);
 
 #ifdef THREADED_65C02
@@ -331,6 +344,11 @@ WriteLog("CPU: Execute65C02(&mainCPU, cycles);\n");
 			// starts on line #6 and ends on line #197 (of the vertical
 			// counter--actual VBLANK proper happens on lines 230 thru 233).
 			vbl = ((i >= 6) && (i <= 197) ? true : false);
+
+			// Vertical blanking starts after the last visible line
+			if (i == 197) {
+				MouseCardVBlank();
+			}
 		}
 
 //WriteLog("*** Frame ran for %d cycles (%.3lf µs, %d samples).\n", mainCPU.clock - oldClock, ((double)(SDL_GetPerformanceCounter() - cpuFrameTickStart) * 1000000.0) / (double)SDL_GetPerformanceFrequency(), sampleCount);
@@ -577,6 +595,9 @@ static void SaveApple2State(const char * filename)
 
 	// Write out Mockingboard state
 	MBSaveState(file);
+
+	// Write out Mouse Card state
+	MouseCardSaveState(file);
 	fclose(file);
 }
 
@@ -637,6 +658,9 @@ static bool LoadApple2State(const char * filename)
 
 	// Read in Mockingboard state
 	MBLoadState(file);
+
+	// Read in Mouse Card state (absent in older state files)
+	MouseCardLoadState(file);
 	fclose(file);
 
 	// Make sure things are in a sane state before execution :-P
@@ -666,6 +690,7 @@ static void ResetApple2State(void)
 	lcState = 0x02;
 	ResetMMUPointers();
 	MBReset();
+	MouseCardReset();
 
 	// Without this, you can wedge the system :-/
 	memset(ram, 0, 0x10000);
@@ -679,6 +704,12 @@ static void AppleTimer(uint16_t cycles)
 {
 	// Handle PHI2 clocked stuff here...
 	MBRun(cycles);
+
+	// The RESET line goes to the Mouse Card too
+	if (mainCPU.cpuFlags & V65C02_ASSERT_LINE_RESET) {
+		MouseCardReset();
+	}
+
 	floppyDrive[0].RunSequencer(cycles);
 
 #if 1
@@ -861,8 +892,14 @@ int main(int argc, char *argv[])
 	// Install devices in slots
 	InstallFloppy(SLOT6);
 
-	// Install Mockingboards in slots 4 and 5
-	if (settings.mockingboardEnabled)
+	// The Mouse Card and first Mockingboard share slot 4, so they are mutually
+	// exclusive.  The Mouse Card uses its conventional fixed slot; otherwise
+	// the two Mockingboards occupy slots 4 and 5.
+	if (settings.mouseCardEnabled)
+	{
+		InstallMouseCard();
+	}
+	else if (settings.mockingboardEnabled)
 	{
 		InstallMockingboard(SLOT4, 0);
 		InstallMockingboard(SLOT5, 1);
@@ -1088,6 +1125,17 @@ static void FrameCallback(void)
 
 	frameTimePtr = (frameTimePtr + 1) % 60;
 	frameTime[frameTimePtr] = startTicks;
+
+	// Software that uses the mouse as a relative device gets the host mouse
+	// captured, so it never runs out of room to move.  Holding Ctrl lets go
+	// of it (for getting at the sidebar, or leaving the window).
+	bool wantRelative = MouseCardWantsRelative() && !GUIHasMouse() && !(SDL_GetModState() & KMOD_CTRL);
+
+	if (wantRelative != relativeMouse) {
+		SDL_SetRelativeMouseMode(wantRelative ? SDL_TRUE : SDL_FALSE);
+		relativeMouse = wantRelative;
+		relativeAccumX = relativeAccumY = 0.0f;
+	}
 
 	while (SDL_PollEvent(&event))
 	{
@@ -1432,16 +1480,50 @@ static void FrameCallback(void)
 			break;
 
 		case SDL_MOUSEBUTTONDOWN:
-			GUI::MouseDown(event.motion.x, event.motion.y, event.motion.state);
+			GUI::MouseDown(event.button.x, event.button.y, event.motion.state);
+
+			if (event.button.button == SDL_BUTTON_LEFT && !GUIHasMouse()) {
+				MouseCardHostButton(true);
+			}
+
 			break;
 
 		case SDL_MOUSEBUTTONUP:
-			GUI::MouseUp(event.motion.x, event.motion.y, event.motion.state);
+			GUI::MouseUp(event.button.x, event.button.y, event.motion.state);
+
+			// Always let go, even if the GUI grabbed the mouse in the meantime
+			if (event.button.button == SDL_BUTTON_LEFT) {
+				MouseCardHostButton(false);
+			}
+
 			break;
 
 		case SDL_MOUSEMOTION:
+			if (relativeMouse) {
+				// Captured host mouse.  Convert it from window pixels to
+				// the logical pixels that the card works in and keep the
+				// fractions so slow movement isn't lost.
+				float scaleX = 1.0f, scaleY = 1.0f;
+				SDL_RenderGetScale(sdlRenderer, &scaleX, &scaleY);
+				relativeAccumX += event.motion.xrel / (scaleX > 0.0f ? scaleX : 1.0f);
+				relativeAccumY += event.motion.yrel / (scaleY > 0.0f ? scaleY : 1.0f);
+				int dx = (int)relativeAccumX, dy = (int)relativeAccumY;
+				relativeAccumX -= dx;
+				relativeAccumY -= dy;
+				MouseCardHostRelative(dx, dy);
+				break;
+			}
+
 			GUI::MouseMove(event.motion.x, event.motion.y, event.motion.state);
 			custMouse.setPosition(event.motion.x, event.motion.y);
+
+			// Hand the position to the Mouse Card unless the GUI has the mouse
+			if (!GUIHasMouse()) {
+				MouseCardHostButton((event.motion.state & SDL_BUTTON_LMASK) != 0);
+
+				MouseCardHostMove(event.motion.x, event.motion.y,
+					VIRTUAL_SCREEN_WIDTH - 1 - MOUSE_EDGE_MARGIN, VIRTUAL_SCREEN_HEIGHT - 1);
+			}
 
 			// Handle mouse showing when the mouse is hidden...
 //			if (hideMouseTimeout == -1) {
@@ -1524,8 +1606,11 @@ static void FrameCallback(void)
 
 	// Render the Apple screen + GUI overlay
 	RenderAppleScreen(sdlRenderer);
+	RenderDiskActivity(sdlRenderer);
+	RenderHardDriveActivity(sdlRenderer);
 	GUI::Render(sdlRenderer);
-	if (hideMouseTimeout > 0) {
+	// While the Apple software has the mouse on, it draws its own pointer
+	if ((hideMouseTimeout > 0) && !(MouseCardIsActive() && !GUIHasMouse())) {
 		custMouse.draw(sdlRenderer);
 	}
 	SDL_RenderPresent(sdlRenderer);
