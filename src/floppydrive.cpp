@@ -1224,6 +1224,7 @@ If it ever *does* become a problem, doing the physical modeling of the head movi
 
 	lastAccessClock = mainCPU.clock;
 	accessSeen = true;
+	NotifyFloppyActivity(activeDrive);
 
 	// Convert phase solenoid number into a bit from 1 through 8 [1, 2, 4, 8]:
 	uint8_t phaseBit = 1 << ((addr >> 1) & 0x03);
@@ -1348,6 +1349,7 @@ uint8_t FloppyDrive::DataRegister(void)
 	{
 		lastAccessClock = mainCPU.clock;
 		accessSeen = true;
+		NotifyFloppyActivity(activeDrive);
 //		SpawnMessage("%u:Reading $%02X from track %u, sector %u...",
 //			activeDrive, dataRegister, headPos[activeDrive] >> 2, (uint32_t)(((float)currentPos[activeDrive] / (float)bitLen) * 16.0f));
 		ioMode = IO_MODE_READ;
@@ -1387,6 +1389,9 @@ void FloppyDrive::DataRegister(uint8_t data)
 	ioHappened = true;
 	lastAccessClock = mainCPU.clock;
 	accessSeen = true;
+	if (activeDrive < 2 && DriveHasUsableImage(activeDrive)) {
+		NotifyFloppyActivity(activeDrive);
+	}
 }
 
 /*

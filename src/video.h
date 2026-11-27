@@ -20,6 +20,11 @@ void SpawnErrorMessage(const char * text, ...);	// Stays up for about 5 seconds 
 bool InitVideo(void);
 void VideoDone(void);
 void RenderAppleScreen(SDL_Renderer *);
+// Disk activity notifications may be issued by the emulation thread.
+void NotifyFloppyActivity(uint8_t driveNum);
+void RenderDiskActivity(SDL_Renderer *);
+void NotifyHardDriveActivity(void);
+void RenderHardDriveActivity(SDL_Renderer *);
 void ToggleFullScreen(void);
 void ToggleTickDisplay(void);
 

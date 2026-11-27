@@ -36,6 +36,9 @@
 #include "settings.h"
 #include "gui/font14pt.h"
 #include "gui/gui.h"
+#include "gui/gfx/disk-icon.c"
+#include "gui/gfx/disk-door-closed.c"
+#include "gui/gfx/harddrive-icon.c"
 
 /* Reference: Technote tn-iigs-063 "Master Color Values"
 
@@ -81,6 +84,32 @@ static SDL_Texture * sdlTexture = NULL;
 static uint32_t * scrBuffer;
 static int scrPitch;
 static bool showFrameTicks = false;
+
+// Floppy and hard drive activity indicators.
+static SDL_atomic_t floppyActivityTick = { 0 };
+static SDL_atomic_t floppyActivitySeen = { 0 };
+static SDL_atomic_t floppyActivitySequence = { 0 };
+static int lastRenderedFloppyActivitySequence = 0;
+static SDL_Texture * activityFloppyTextureOff = NULL;
+static SDL_Texture * activityFloppyTextureOn = NULL;
+
+static SDL_atomic_t hardDriveActivityTick = { 0 };
+static SDL_atomic_t hardDriveActivitySeen = { 0 };
+static SDL_atomic_t hardDriveActivitySequence = { 0 };
+static int lastRenderedHardDriveActivitySequence = 0;
+static SDL_Texture * activityHardDriveTextureOff = NULL;
+static SDL_Texture * activityHardDriveTextureOn = NULL;
+
+static const int diskActivityAlpha = 224;
+static const Uint32 DISK_ACTIVITY_HOLD_MS = 250;
+
+
+struct ActivityBitmap {
+	unsigned int width;
+	unsigned int height;
+	unsigned int bytesPerPixel;
+	unsigned char pixelData[];
+};
 
 // We set up the colors this way so that they'll be endian safe
 // when we cast them to a uint32_t. Note that the format is RGBA.
@@ -1263,8 +1292,179 @@ bool InitVideo(void)
 	// Start in fullscreen, if user requested it via config file
 	int response = SDL_SetWindowFullscreen(sdlWindow, (settings.fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0));
 
-	if (response != 0)
+	if (response != 0) {
 		WriteLog("Video::FullScreen: SDL error = %s\n", SDL_GetError());
+	}
+
+	// Build idle and active versions of the floppy icon. The idle graphic
+	// retains the artwork's original red LED while the active one changes only
+	// the LED to green.
+	{
+		const int iconSize = 40;
+		Uint8 pixels[iconSize * iconSize * 4];
+		memcpy(pixels, disk_icon.pixel_data, sizeof(pixels));
+
+		// A disk being actively accessed with the drive door open would look pretty stupid
+		for (int y = 0; y < 10; ++y) {
+			memcpy(&pixels[((7 + y) * iconSize + 16) * 4],
+				&door_closed.pixel_data[y * 8 * 4], 8 * 4);
+		}
+
+		// Slightly larger red activity LED
+		for (int y = -3; y <= 3; ++y) {
+			for (int x = -3; x <= 3; ++x) {
+				if (x * x + y * y <= 9) {
+					const int offset = ((23 + y) * iconSize + (10 + x)) * 4;
+					pixels[offset + 0] = 235;
+					pixels[offset + 1] = 55;
+					pixels[offset + 2] = 55;
+					pixels[offset + 3] = 255;
+				}
+			}
+		}
+
+		Uint8 activePixels[iconSize * iconSize * 4];
+		memcpy(activePixels, pixels, sizeof(activePixels));
+
+		// Green activity LED
+		for (int y = -3; y <= 3; ++y) {
+			for (int x = -3; x <= 3; ++x) {
+				if (x * x + y * y <= 9) {
+					const int offset = ((23 + y) * iconSize + (10 + x)) * 4;
+					activePixels[offset + 0] = 55;
+					activePixels[offset + 1] = 235;
+					activePixels[offset + 2] = 105;
+					activePixels[offset + 3] = 255;
+				}
+			}
+		}
+
+		activityFloppyTextureOff = SDL_CreateTexture(sdlRenderer, SDL_PIXELFORMAT_RGBA32,
+			SDL_TEXTUREACCESS_STATIC, iconSize, iconSize);
+		activityFloppyTextureOn = SDL_CreateTexture(sdlRenderer, SDL_PIXELFORMAT_RGBA32,
+			SDL_TEXTUREACCESS_STATIC, iconSize, iconSize);
+
+		if (activityFloppyTextureOff && activityFloppyTextureOn) {
+			SDL_SetTextureBlendMode(activityFloppyTextureOff, SDL_BLENDMODE_BLEND);
+			SDL_SetTextureAlphaMod(activityFloppyTextureOff, diskActivityAlpha);
+			SDL_SetTextureBlendMode(activityFloppyTextureOn, SDL_BLENDMODE_BLEND);
+			SDL_SetTextureAlphaMod(activityFloppyTextureOn, diskActivityAlpha);
+
+			if (SDL_UpdateTexture(activityFloppyTextureOff, NULL, pixels, iconSize * 4) != 0 ||
+				SDL_UpdateTexture(activityFloppyTextureOn, NULL, activePixels, iconSize * 4) != 0) {
+				WriteLog("Video: Could not upload floppy activity icon: %s\n", SDL_GetError());
+				SDL_DestroyTexture(activityFloppyTextureOff);
+				SDL_DestroyTexture(activityFloppyTextureOn);
+				activityFloppyTextureOff = NULL;
+				activityFloppyTextureOn = NULL;
+			}
+		} else {
+			WriteLog("Video: Could not create floppy activity icon textures: %s\n", SDL_GetError());
+			if (activityFloppyTextureOff) SDL_DestroyTexture(activityFloppyTextureOff);
+			if (activityFloppyTextureOn) SDL_DestroyTexture(activityFloppyTextureOn);
+			activityFloppyTextureOff = NULL;
+			activityFloppyTextureOn = NULL;
+		}
+	}
+
+	// Build the hard-drive activity textures from the existing 52x64 artwork.
+	// Scale to 40x49 on a 40x50 canvas. Uses separate idle and active versions for the LED.
+	{
+		const int sourceWidth = 52;
+		const int sourceHeight = 64;
+		const int canvasWidth = 40;
+		const int canvasHeight = 50;
+
+		Uint8 canvasPixels[canvasWidth * canvasHeight * 4];
+		Uint8 activePixels[canvasWidth * canvasHeight * 4];
+		Uint8 sourcePixels[sourceWidth * sourceHeight * 4];
+
+		memset(canvasPixels, 0, sizeof(canvasPixels));
+		memcpy(sourcePixels, hard_drive_icon.pixel_data, sizeof(sourcePixels));
+
+		SDL_Surface *sourceSurface = SDL_CreateRGBSurfaceWithFormatFrom(
+			sourcePixels, sourceWidth, sourceHeight, 32,
+			sourceWidth * 4, SDL_PIXELFORMAT_RGBA32);
+
+		SDL_Surface *canvasSurface = SDL_CreateRGBSurfaceWithFormatFrom(
+			canvasPixels, canvasWidth, canvasHeight, 32,
+			canvasWidth * 4, SDL_PIXELFORMAT_RGBA32);
+
+		if (sourceSurface && canvasSurface) {
+			SDL_Rect fitted = { 0, 0, 40, 49 };
+
+			if (SDL_BlitScaled(sourceSurface, NULL, canvasSurface, &fitted) == 0) {
+				memcpy(activePixels, canvasPixels, sizeof(activePixels));
+
+				// Seven-pixel LED. Idle is red; active is green.
+				for (int y = -3; y <= 3; ++y) {
+					for (int x = -3; x <= 3; ++x) {
+						if (x * x + y * y <= 9) {
+							const int offset = ((43 + y) * canvasWidth + (34 + x)) * 4;
+
+							canvasPixels[offset + 0] = 235;
+							canvasPixels[offset + 1] = 55;
+							canvasPixels[offset + 2] = 55;
+							canvasPixels[offset + 3] = 255;
+
+							activePixels[offset + 0] = 55;
+							activePixels[offset + 1] = 235;
+							activePixels[offset + 2] = 105;
+							activePixels[offset + 3] = 255;
+						}
+					}
+				}
+
+				activityHardDriveTextureOff = SDL_CreateTexture(sdlRenderer, SDL_PIXELFORMAT_RGBA32,
+					SDL_TEXTUREACCESS_STATIC, canvasWidth, canvasHeight);
+				activityHardDriveTextureOn = SDL_CreateTexture(sdlRenderer, SDL_PIXELFORMAT_RGBA32,
+					SDL_TEXTUREACCESS_STATIC, canvasWidth, canvasHeight);
+
+				if (activityHardDriveTextureOff && activityHardDriveTextureOn) {
+					SDL_SetTextureBlendMode(activityHardDriveTextureOff, SDL_BLENDMODE_BLEND);
+					SDL_SetTextureAlphaMod(activityHardDriveTextureOff, diskActivityAlpha);
+					SDL_SetTextureBlendMode(activityHardDriveTextureOn, SDL_BLENDMODE_BLEND);
+					SDL_SetTextureAlphaMod(activityHardDriveTextureOn, diskActivityAlpha);
+
+					if (SDL_UpdateTexture(activityHardDriveTextureOff, NULL,
+							canvasPixels, canvasWidth * 4) != 0 ||
+						SDL_UpdateTexture(activityHardDriveTextureOn, NULL,
+							activePixels, canvasWidth * 4) != 0) {
+						WriteLog("Video: Could not upload hard-drive activity textures: %s\n",
+							SDL_GetError());
+						SDL_DestroyTexture(activityHardDriveTextureOff);
+						SDL_DestroyTexture(activityHardDriveTextureOn);
+						activityHardDriveTextureOff = NULL;
+						activityHardDriveTextureOn = NULL;
+					}
+				} else {
+					WriteLog("Video: Could not create hard-drive activity textures: %s\n",
+						SDL_GetError());
+					if (activityHardDriveTextureOff) {
+						SDL_DestroyTexture(activityHardDriveTextureOff);
+					}
+					if (activityHardDriveTextureOn) {
+						SDL_DestroyTexture(activityHardDriveTextureOn);
+					}
+					activityHardDriveTextureOff = NULL;
+					activityHardDriveTextureOn = NULL;
+				}
+			} else {
+				WriteLog("Video: Could not scale hard-drive activity artwork: %s\n",
+					SDL_GetError());
+			}
+		} else {
+			WriteLog("Video: Could not create hard-drive activity surfaces: %s\n",
+				SDL_GetError());
+		}
+
+		if (canvasSurface) {
+			SDL_FreeSurface(canvasSurface);
+		}
+		if (sourceSurface) {
+			SDL_FreeSurface(sourceSurface);
+		}
+	}
 
 	SetupBlurTable();
 
@@ -1278,6 +1478,10 @@ bool InitVideo(void)
 void VideoDone(void)
 {
 	WriteLog("Video: Shutting down SDL...\n");
+	SDL_DestroyTexture(activityFloppyTextureOff);
+	SDL_DestroyTexture(activityFloppyTextureOn);
+	SDL_DestroyTexture(activityHardDriveTextureOff);
+	SDL_DestroyTexture(activityHardDriveTextureOn);
 	SDL_DestroyTexture(sdlTexture);
 	SDL_DestroyRenderer(sdlRenderer);
 	SDL_DestroyWindow(sdlWindow);
@@ -1306,6 +1510,65 @@ void ToggleFullScreen(void)
 
 	int retVal = SDL_SetWindowFullscreen(sdlWindow, (settings.fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0));
 
-	if (retVal != 0)
+	if (retVal != 0) {
 		WriteLog("Video::ToggleFullScreen: SDL error = %s\n", SDL_GetError());
+	}
+}
+
+void NotifyFloppyActivity(uint8_t driveNum)
+{
+	if (driveNum < 2) {
+		SDL_AtomicSet(&floppyActivityTick, (int)SDL_GetTicks());
+		SDL_AtomicSet(&floppyActivitySeen, 1);
+		SDL_AtomicAdd(&floppyActivitySequence, 1);
+	}
+}
+
+void RenderDiskActivity(SDL_Renderer *renderer)
+{
+	if (!SDL_AtomicGet(&floppyActivitySeen) || !activityFloppyTextureOff || !activityFloppyTextureOn) {
+		return;
+	}
+
+	const Uint32 age = SDL_GetTicks() - (Uint32)SDL_AtomicGet(&floppyActivityTick);
+	if (age > DISK_ACTIVITY_HOLD_MS) {
+		return;
+	}
+
+	const int activitySequence = SDL_AtomicGet(&floppyActivitySequence);
+	const bool accessedThisFrame = (activitySequence != lastRenderedFloppyActivitySequence);
+	lastRenderedFloppyActivitySequence = activitySequence;
+	SDL_Texture *activityFloppyTexture = accessedThisFrame ? activityFloppyTextureOn : activityFloppyTextureOff;
+
+	// Render disk activity icon
+//	const SDL_Rect icon = { 6, VIRTUAL_SCREEN_HEIGHT - 48, 42, 42 }; // near bottom-left corner
+	const SDL_Rect icon = { 1, VIRTUAL_SCREEN_HEIGHT - 30, 40, 40 };
+	SDL_RenderCopy(renderer, activityFloppyTexture, NULL, &icon);
+}
+
+void NotifyHardDriveActivity(void)
+{
+	SDL_AtomicSet(&hardDriveActivityTick, (int)SDL_GetTicks());
+	SDL_AtomicSet(&hardDriveActivitySeen, 1);
+	SDL_AtomicAdd(&hardDriveActivitySequence, 1);
+}
+
+void RenderHardDriveActivity(SDL_Renderer *renderer)
+{
+	if (!SDL_AtomicGet(&hardDriveActivitySeen) || !activityHardDriveTextureOff || !activityHardDriveTextureOn) {
+		return;
+	}
+
+	const Uint32 age = SDL_GetTicks() - (Uint32)SDL_AtomicGet(&hardDriveActivityTick);
+	if (age > DISK_ACTIVITY_HOLD_MS) {
+		return;
+	}
+
+	const int hddActivitySequence = SDL_AtomicGet(&hardDriveActivitySequence);
+	const bool accessedThisFrame = (hddActivitySequence != lastRenderedHardDriveActivitySequence);
+	lastRenderedHardDriveActivitySequence = hddActivitySequence;
+	SDL_Texture *activityHardDriveTexture = accessedThisFrame ? activityHardDriveTextureOn : activityHardDriveTextureOff;
+
+	const SDL_Rect icon = { 0, VIRTUAL_SCREEN_HEIGHT - 49, 40, 50 };
+	SDL_RenderCopy(renderer, activityHardDriveTexture, NULL, &icon);
 }
