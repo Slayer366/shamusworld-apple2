@@ -26,6 +26,7 @@
 #include "mmu.h"
 #include "ssi263.h"
 #include "log.h"
+#include "mousecard.h"
 
 
 MOCKINGBOARD mb[MB_MAX_BOARDS];
@@ -110,6 +111,11 @@ static void UpdateIRQ(void)
 		if (boardInstalled[board] && (mb[board].via[0].IrqActive() || mb[board].via[1].IrqActive())) {
 			irq = true;
 		}
+	}
+
+	// The Mouse Card shares the IRQ line
+	if (MouseCardIRQActive()) {
+		irq = true;
 	}
 
 	if (irq) {
