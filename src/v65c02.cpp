@@ -2967,7 +2967,9 @@ WriteLog("\n*** NMI ***\n\n");
 #endif
 			regs->WrMem(0x0100 + regs->sp--, regs->pc >> 8);	// Save PC & CC
 			regs->WrMem(0x0100 + regs->sp--, regs->pc & 0xFF);
-			regs->WrMem(0x0100 + regs->sp--, regs->cc);
+			// B only exists in the copy of the status that BRK/PHP push; an interrupt
+			// must push it clear (software tells a BRK from an IRQ by looking at it)
+			regs->WrMem(0x0100 + regs->sp--, (regs->cc & ~FLAG_B) | FLAG_UNK);
 			SET_I;
 			CLR_D;
 			regs->pc = RdMemW(0xFFFA);		// Jump to NMI vector
@@ -2986,7 +2988,9 @@ WriteLog("Clock=$%X\n", regs->clock);
 #endif
 			regs->WrMem(0x0100 + regs->sp--, regs->pc >> 8);	// Save PC & CC
 			regs->WrMem(0x0100 + regs->sp--, regs->pc & 0xFF);
-			regs->WrMem(0x0100 + regs->sp--, regs->cc);
+			// B only exists in the copy of the status that BRK/PHP push; an interrupt
+			// must push it clear (software tells a BRK from an IRQ by looking at it)
+			regs->WrMem(0x0100 + regs->sp--, (regs->cc & ~FLAG_B) | FLAG_UNK);
 			SET_I;
 			CLR_D;
 			regs->pc = RdMemW(0xFFFE);		// Jump to IRQ vector
