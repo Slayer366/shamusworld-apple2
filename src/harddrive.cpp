@@ -21,6 +21,7 @@
 #include "log.h"
 #include "mmu.h"
 #include "settings.h"
+#include "video.h"
 //#include "v65c02.h"		// For dumpDis...
 //#include <vector>
 
@@ -242,6 +243,7 @@ static bool PrepareRead(uint32_t lba, uint32_t blocks)
 				return false;
 	}
 
+	NotifyHardDriveActivity();
 	buf = scsiSectorBuf;
 	bytesToSend = blocks * 512;
 	return true;
@@ -363,6 +365,8 @@ static void RunDevice(void)
 						{
 							if (fwrite(scsiSectorBuf, 1, bufPtr, hdFile) != bufPtr) {
 								SetCheckCondition(0x03, 0x0C); // MEDIUM ERROR: write error
+							} else {
+								NotifyHardDriveActivity();
 							}
 							fflush(hdFile);
 						} else {
@@ -942,8 +946,59 @@ static void SlotIOW(uint16_t address, uint8_t byte)
 }
 
 
+// The card's firmware doesn't answer the standard ProDOS block device STATUS
+// call ($42 = 0 at the ProDOS entry point, $Cn00 + [$CnFF]): it rejects it with
+// an error before doing anything (the firmware's own boot code uses a private
+// convention instead).  Software that sizes up the drives that way, such as
+// GEOS, then believes there is no device at all.  So the first page of the
+// firmware ROM is patched: the ProDOS entry point jumps to a little routine in
+// the unused part of the page which answers STATUS (A = 0, X/Y = number of
+// blocks, carry clear; "no device connected" for the second drive) and sends
+// every other call on to the original code.  The card's own boot code and the
+// SmartPort entry point (ProDOS entry + 3) don't go through here.
+#define PRODOS_ENTRY_OFFSET		0x0D
+#define STATUS_SHIM_OFFSET		0x90
+static uint8_t hdSlot = 7;
+
 static uint8_t SlotROM(uint16_t address)
 {
+	address &= 0xFF;
+
+	// The ProDOS entry point (SEC / BCS $Cn11) becomes JMP shim
+	if ((address >= PRODOS_ENTRY_OFFSET) && (address < PRODOS_ENTRY_OFFSET + 3))
+	{
+		const uint8_t jump[3] = { 0x4C, STATUS_SHIM_OFFSET, (uint8_t)(0xC0 + hdSlot) };
+		return jump[address - PRODOS_ENTRY_OFFSET];
+	}
+
+	if ((address >= STATUS_SHIM_OFFSET) && (address < STATUS_SHIM_OFFSET + 26))
+	{
+		uint32_t blocks = hdSize / 512;
+
+		if (blocks > 0xFFFF)
+			blocks = 0xFFFF;
+
+		const uint8_t shim[26] = {
+			0xA5, 0x42,							// LDA $42		; command
+			0xD0, 0x12,							// BNE normal
+			0xA5, 0x43,							// LDA $43		; unit
+			0x29, 0x80,							// AND #$80		; drive 2?
+			0xD0, 0x08,							// BNE noDevice
+			0xA2, (uint8_t)(blocks & 0xFF),		// LDX #blocks.lo
+			0xA0, (uint8_t)(blocks >> 8),		// LDY #blocks.hi
+			0xA9, 0x00,							// LDA #$00
+			0x18,								// CLC
+			0x60,								// RTS
+			0xA9, 0x28,							// noDevice: LDA #$28
+			0x38,								// SEC
+			0x60,								// RTS
+			0x38,								// normal: SEC (what the original entry did)
+			0x4C, 0x11, (uint8_t)(0xC0 + hdSlot)	// JMP $Cn11 (where its BCS went)
+		};
+
+		return shim[address - STATUS_SHIM_OFFSET];
+	}
+
 	return a2hsScsiROM[address];
 }
 
@@ -1060,6 +1115,7 @@ bool InstallHardDrive(uint8_t slot, const char *imageOverride, bool suppressConf
 	selectWaitSeen = false;
 
 	SlotData hd = { SlotIOR, SlotIOW, SlotROM, 0, SlotIOExtraR, SlotIOExtraW };
+	hdSlot = slot;
 	InstallSlotHandler(slot, &hd);
 	return true;
 }
