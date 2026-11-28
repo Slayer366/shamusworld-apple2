@@ -221,7 +221,7 @@ enum
 	TB_INTERRUPTED,		// main() wants the CPU thread to park
 	TB_COUNT
 };
-
+/*
 static const char * turboBlockerName[TB_COUNT] = {
 	"allowed",
 	"disabled in settings",
@@ -232,7 +232,7 @@ static const char * turboBlockerName[TB_COUNT] = {
 	"Mockingboard active",
 	"interrupted"
 };
-
+*/
 static int DiskTurboBlocker(bool turboSessionActive, bool &floppySessionQualified)
 {
 	floppySessionQualified = false;
@@ -283,19 +283,19 @@ static int DiskTurboBlocker(bool turboSessionActive, bool &floppySessionQualifie
 int CPUThreadFunc(void * data)
 {
 	bool haveToken = false;				// True while we hold mainSem across turbo frames
-	bool turboWasOn = false;
+//	bool turboWasOn = false;
 	bool turboSessionActive = false;	// Set by real floppy access; survives temporary blockers
-	uint64_t turboStartClock = 0;
-	uint64_t turboStartTicks = 0;
-	uint32_t turboLogCount = 0;
+//	uint64_t turboStartClock = 0;
+//	uint64_t turboStartTicks = 0;
+//	uint32_t turboLogCount = 0;
 
 	// Once a second (of wall time) while the drive motor is on, log what the
 	// turbo decision was for each frame, and how fast we actually ran.
-	uint32_t statFrames[TB_COUNT] = { 0 };
-	uint32_t statLines = 0;
-	uint64_t statStartTicks = SDL_GetPerformanceCounter();
-	uint64_t statStartClock = mainCPU.clock;
-	bool statMotorSeen = false;
+//	uint32_t statFrames[TB_COUNT] = { 0 };
+//	uint32_t statLines = 0;
+//	uint64_t statStartTicks = SDL_GetPerformanceCounter();
+//	uint64_t statStartClock = mainCPU.clock;
+//	bool statMotorSeen = false;
 
 #ifdef CPU_THREAD_OVERFLOW_COMPENSATION
 //	float overflow = 0.0;
@@ -424,7 +424,7 @@ VC, from line 0-5 and 198-261 is the VBL interval, with vertical retrace occurin
 		}
 
 		bool turboNext = (blocker == TB_NONE);
-
+/*
 		statFrames[blocker]++;
 
 		if (blocker != TB_DISABLED && blocker != TB_MOTOR_OFF) {
@@ -480,7 +480,7 @@ VC, from line 0-5 and 198-261 is the VBL interval, with vertical retrace occurin
 			turboStartTicks = SDL_GetPerformanceCounter();
 			turboWasOn = turboNext;
 		}
-
+*/
 		turboFrame = turboNext;
 
 		if (turboNext) {
