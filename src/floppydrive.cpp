@@ -225,7 +225,48 @@ static inline void Swap(uint8_t * & a, uint8_t * & b)
 //
 // FloppyDrive class implementation...
 //
-FloppyDrive::FloppyDrive(): motorOn(0), activeDrive(0), ioMode(IO_MODE_READ),  ioHappened(false)
+
+// Taken by GUI/main-thread operations that change or free drive state.  The
+// waiter count tells the CPU thread to leave a gap between frames (even
+// during back-to-back turbo frames) to allow access in a safe manner.
+struct FloppyGuiLock
+{
+	FloppyGuiLock(std::atomic<int> & waiters, std::recursive_mutex & mutex): waiters(waiters), mutex(mutex)
+	{
+		waiters.fetch_add(1, std::memory_order_acq_rel);
+		mutex.lock();
+	}
+
+	~FloppyGuiLock()
+	{
+		mutex.unlock();
+		waiters.fetch_sub(1, std::memory_order_acq_rel);
+	}
+
+	FloppyGuiLock(const FloppyGuiLock &) = delete;
+	FloppyGuiLock & operator=(const FloppyGuiLock &) = delete;
+
+	std::atomic<int> & waiters;
+	std::recursive_mutex & mutex;
+};
+
+void FloppyDrive::BeginCPUFrame(void)
+{
+	// Let a waiting GUI operation (eject, insert, swap...) in before we start
+	// another frame; std::mutex isn't fair and we'd otherwise just grab it back.
+	while (guiWaiters.load(std::memory_order_acquire) > 0) {
+		std::this_thread::yield();
+	}
+
+	stateMutex.lock();
+}
+
+void FloppyDrive::EndCPUFrame(void)
+{
+	stateMutex.unlock();
+}
+
+FloppyDrive::FloppyDrive(): motorOn(0), activeDrive(0), ioMode(IO_MODE_READ),  ioHappened(false), guiWaiters(0)
 {
 	phase[0] = phase[1] = 0;
 	headPos[0] = headPos[1] = 0;
@@ -251,19 +292,19 @@ bool FloppyDrive::DriveHasUsableImage(uint8_t driveNum) const
 
 bool FloppyDrive::IsMotorOn(void) const
 {
-	std::lock_guard<std::recursive_mutex> lock(stateMutex);
+//	std::lock_guard<std::recursive_mutex> lock(stateMutex);
 	return motorOn != 0;
 }
 
 bool FloppyDrive::HasDisk(void) const
 {
-	std::lock_guard<std::recursive_mutex> lock(stateMutex);
+//	std::lock_guard<std::recursive_mutex> lock(stateMutex);
 	return activeDrive < 2 && DriveHasUsableImage(activeDrive);
 }
 
 bool FloppyDrive::RecentlyAccessed(uint64_t window) const
 {
-	std::lock_guard<std::recursive_mutex> lock(stateMutex);
+//	std::lock_guard<std::recursive_mutex> lock(stateMutex);
 	return accessSeen && ((mainCPU.clock - lastAccessClock) < window);
 }
 
@@ -280,7 +321,8 @@ FloppyDrive::~FloppyDrive()
 
 bool FloppyDrive::LoadImage(const char * filename, uint8_t driveNum/*= 0*/)
 {
-	std::lock_guard<std::recursive_mutex> lock(stateMutex);
+//	std::lock_guard<std::recursive_mutex> lock(stateMutex);
+	FloppyGuiLock lock(guiWaiters, stateMutex);
 
 	WriteLog("FLOPPY: Attempting to load image '%s' in drive #%u.\n", filename, driveNum);
 
@@ -444,7 +486,8 @@ bool FloppyDrive::LoadImage(const char * filename, uint8_t driveNum/*= 0*/)
 
 bool FloppyDrive::SaveImage(uint8_t driveNum/*= 0*/)
 {
-	std::lock_guard<std::recursive_mutex> lock(stateMutex);
+//	std::lock_guard<std::recursive_mutex> lock(stateMutex);
+	FloppyGuiLock lock(guiWaiters, stateMutex);
 
 	// Various sanity checks...
 	if (driveNum > 1)
@@ -481,7 +524,8 @@ bool FloppyDrive::SaveImage(uint8_t driveNum/*= 0*/)
 
 bool FloppyDrive::SaveImageAs(const char * filename, uint8_t driveNum/*= 0*/)
 {
-	std::lock_guard<std::recursive_mutex> lock(stateMutex);
+//	std::lock_guard<std::recursive_mutex> lock(stateMutex);
+	FloppyGuiLock lock(guiWaiters, stateMutex);
 
 	if (driveNum > 1 || filename == NULL) {
 		return false;
@@ -496,7 +540,8 @@ bool FloppyDrive::SaveImageAs(const char * filename, uint8_t driveNum/*= 0*/)
 
 void FloppyDrive::CreateBlankImage(uint8_t driveNum/*= 0*/)
 {
-	std::lock_guard<std::recursive_mutex> lock(stateMutex);
+//	std::lock_guard<std::recursive_mutex> lock(stateMutex);
+	FloppyGuiLock lock(guiWaiters, stateMutex);
 
 	if (driveNum > 1) {
 		return;
@@ -526,7 +571,8 @@ void FloppyDrive::CreateBlankImage(uint8_t driveNum/*= 0*/)
 
 void FloppyDrive::SwapImages(void)
 {
-	std::lock_guard<std::recursive_mutex> lock(stateMutex);
+//	std::lock_guard<std::recursive_mutex> lock(stateMutex);
+	FloppyGuiLock lock(guiWaiters, stateMutex);
 
 	char imageNameTmp[MAX_PATH];
 
@@ -836,7 +882,7 @@ bool FloppyDrive::WOZifyImage(uint8_t driveNum, uint8_t volume)
 
 const char * FloppyDrive::ImageName(uint8_t driveNum/*= 0*/)
 {
-	std::lock_guard<std::recursive_mutex> lock(stateMutex);
+//	std::lock_guard<std::recursive_mutex> lock(stateMutex);
 
 	// Set up a zero-length string for return value
 	nameBuf[0] = 0;
@@ -874,7 +920,8 @@ const char * FloppyDrive::ImageName(uint8_t driveNum/*= 0*/)
 
 void FloppyDrive::EjectImage(uint8_t driveNum/*= 0*/)
 {
-	std::lock_guard<std::recursive_mutex> lock(stateMutex);
+//	std::lock_guard<std::recursive_mutex> lock(stateMutex);
+	FloppyGuiLock lock(guiWaiters, stateMutex);
 
 	// Sanity check
 	if (driveNum > 1 || diskType[driveNum] == DT_EMPTY) {
@@ -904,7 +951,7 @@ void FloppyDrive::EjectImage(uint8_t driveNum/*= 0*/)
 
 bool FloppyDrive::IsEmpty(uint8_t driveNum/*= 0*/)
 {
-	std::lock_guard<std::recursive_mutex> lock(stateMutex);
+//	std::lock_guard<std::recursive_mutex> lock(stateMutex);
 
 	if (driveNum > 1)
 	{
@@ -917,7 +964,8 @@ bool FloppyDrive::IsEmpty(uint8_t driveNum/*= 0*/)
 
 bool FloppyDrive::IsWriteProtected(uint8_t driveNum/*= 0*/)
 {
-	std::lock_guard<std::recursive_mutex> lock(stateMutex);
+//	std::lock_guard<std::recursive_mutex> lock(stateMutex);
+	FloppyGuiLock lock(guiWaiters, stateMutex);
 
 	if (driveNum > 1)
 	{
@@ -937,7 +985,8 @@ bool FloppyDrive::IsWriteProtected(uint8_t driveNum/*= 0*/)
 
 void FloppyDrive::SetWriteProtect(bool state, uint8_t driveNum/*= 0*/)
 {
-	std::lock_guard<std::recursive_mutex> lock(stateMutex);
+//	std::lock_guard<std::recursive_mutex> lock(stateMutex);
+	FloppyGuiLock lock(guiWaiters, stateMutex);
 
 	if (driveNum > 1)
 	{
@@ -957,7 +1006,7 @@ void FloppyDrive::SetWriteProtect(bool state, uint8_t driveNum/*= 0*/)
 
 int FloppyDrive::DriveLightStatus(uint8_t driveNum/*= 0*/)
 {
-	std::lock_guard<std::recursive_mutex> lock(stateMutex);
+//	std::lock_guard<std::recursive_mutex> lock(stateMutex);
 
 	int retval = DLS_OFF;
 
@@ -975,7 +1024,8 @@ int FloppyDrive::DriveLightStatus(uint8_t driveNum/*= 0*/)
 
 void FloppyDrive::SaveState(FILE * file)
 {
-	std::lock_guard<std::recursive_mutex> lock(stateMutex);
+//	std::lock_guard<std::recursive_mutex> lock(stateMutex);
+	FloppyGuiLock lock(guiWaiters, stateMutex);
 
 	// Internal state vars
 	fputc(motorOn, file);
@@ -1017,7 +1067,8 @@ void FloppyDrive::SaveState(FILE * file)
 
 void FloppyDrive::LoadState(FILE * file)
 {
-	std::lock_guard<std::recursive_mutex> lock(stateMutex);
+//	std::lock_guard<std::recursive_mutex> lock(stateMutex);
+	FloppyGuiLock lock(guiWaiters, stateMutex);
 
 	if (file == NULL) {
 		return;
@@ -1177,7 +1228,7 @@ According to Beneath Apple DOS, DOS checks the data register to see if it change
 
 void FloppyDrive::ControlStepper(uint8_t addr)
 {
-	std::lock_guard<std::recursive_mutex> lock(stateMutex);
+//	std::lock_guard<std::recursive_mutex> lock(stateMutex);
 
 	// $C0E0 - 7
 /*
@@ -1280,7 +1331,7 @@ If it ever *does* become a problem, doing the physical modeling of the head movi
 
 void FloppyDrive::ControlMotor(uint8_t addr)
 {
-	std::lock_guard<std::recursive_mutex> lock(stateMutex);
+//	std::lock_guard<std::recursive_mutex> lock(stateMutex);
 
 	// $C0E8 - 9
 	motorOn = addr;
@@ -1297,7 +1348,7 @@ void FloppyDrive::ControlMotor(uint8_t addr)
 
 void FloppyDrive::DriveEnable(uint8_t addr)
 {
-	std::lock_guard<std::recursive_mutex> lock(stateMutex);
+//	std::lock_guard<std::recursive_mutex> lock(stateMutex);
 
 	// $C0EA - B
 	if (addr > 1) {
@@ -1325,7 +1376,7 @@ Looks like reads from even addresses in $C080-F block transfer data from the seq
 
 void FloppyDrive::SetShiftLoadSwitch(uint8_t state)
 {
-	std::lock_guard<std::recursive_mutex> lock(stateMutex);
+//	std::lock_guard<std::recursive_mutex> lock(stateMutex);
 
 	// $C0EC - D
 	slSwitch = state;
@@ -1333,7 +1384,7 @@ void FloppyDrive::SetShiftLoadSwitch(uint8_t state)
 
 void FloppyDrive::SetReadWriteSwitch(uint8_t state)
 {
-	std::lock_guard<std::recursive_mutex> lock(stateMutex);
+//	std::lock_guard<std::recursive_mutex> lock(stateMutex);
 
 	// $C0EE - F
 	rwSwitch = state;
@@ -1342,7 +1393,7 @@ void FloppyDrive::SetReadWriteSwitch(uint8_t state)
 // MMIO: Reads from $C08x to $C0XX on even addresses
 uint8_t FloppyDrive::DataRegister(void)
 {
-	std::lock_guard<std::recursive_mutex> lock(stateMutex);
+//	std::lock_guard<std::recursive_mutex> lock(stateMutex);
 
 	// Sanity check
 	if (activeDrive < 2 && DriveHasUsableImage(activeDrive))
@@ -1382,7 +1433,7 @@ uint8_t FloppyDrive::DataRegister(void)
 // MMIO: Writes from $C08x to $C0XX on odd addresses
 void FloppyDrive::DataRegister(uint8_t data)
 {
-	std::lock_guard<std::recursive_mutex> lock(stateMutex);
+//	std::lock_guard<std::recursive_mutex> lock(stateMutex);
 
 	cpuDataBus = data;
 	ioMode = IO_MODE_WRITE;
@@ -1475,7 +1526,7 @@ char sequence[1024];
 //
 void FloppyDrive::RunSequencer(uint32_t cyclesToRun)
 {
-	std::lock_guard<std::recursive_mutex> lock(stateMutex);
+//	std::lock_guard<std::recursive_mutex> lock(stateMutex);
 
 	static uint32_t prng = 1;
 

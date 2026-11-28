@@ -312,21 +312,21 @@ static uint64_t lastSpeakerActivityCycle = 0;
 static bool speakerActivitySeen = false;
 static const uint64_t SPEAKER_ACTIVITY_TIMEOUT = 204097;	// 0.2 seconds at 1.0204832 MHz
 
-// If 'discardOutput' is true (disk turbo), the AY generators are still stepped
-// so they stay in sync, but nothing is queued: samples made faster than real
-// time would only overflow the audio buffer.
+// If 'discardOutput' is true (disk turbo), nothing is queued: samples made
+// faster than real time would only overflow the audio buffer.  The AY
+// generators aren't stepped either.  Disk turbo only runs while the
+// Mockingboard is silent (see MBIsActive()), so the output being thrown away
+// is zero anyway, and stepping four AYs per host sample (about 21 CPU cycles)
+// was one of the biggest costs of a turbo load.  The AYs resume from wherever
+// they were; only the (inaudible) phase of the oscillators is lost.
 void WriteSampleToBuffer(bool discardOutput)
 {
-	// Always step the AYs so they stay in sync with the CPU, even if we
-	// throw the result away.
-//	int32_t ayLeft = mb[0].ay[0].GetSample();
-//	int32_t ayRight = mb[0].ay[1].GetSample();
-	int32_t ayLeft, ayRight;
-	MBGetSamples(&ayLeft, &ayRight);
-
 	if (discardOutput) {
 		return;
 	}
+
+	int32_t ayLeft, ayRight;
+	MBGetSamples(&ayLeft, &ayRight);
 
 	if (!soundInitialized) {
 		return;

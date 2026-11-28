@@ -221,18 +221,7 @@ enum
 	TB_INTERRUPTED,		// main() wants the CPU thread to park
 	TB_COUNT
 };
-/*
-static const char * turboBlockerName[TB_COUNT] = {
-	"allowed",
-	"disabled in settings",
-	"drive motor off",
-	"no disk in drive",
-	"disk not recently accessed",
-	"speaker active",
-	"Mockingboard active",
-	"interrupted"
-};
-*/
+
 static int DiskTurboBlocker(bool turboSessionActive, bool &floppySessionQualified)
 {
 	floppySessionQualified = false;
@@ -283,19 +272,7 @@ static int DiskTurboBlocker(bool turboSessionActive, bool &floppySessionQualifie
 int CPUThreadFunc(void * data)
 {
 	bool haveToken = false;				// True while we hold mainSem across turbo frames
-//	bool turboWasOn = false;
 	bool turboSessionActive = false;	// Set by real floppy access; survives temporary blockers
-//	uint64_t turboStartClock = 0;
-//	uint64_t turboStartTicks = 0;
-//	uint32_t turboLogCount = 0;
-
-	// Once a second (of wall time) while the drive motor is on, log what the
-	// turbo decision was for each frame, and how fast we actually ran.
-//	uint32_t statFrames[TB_COUNT] = { 0 };
-//	uint32_t statLines = 0;
-//	uint64_t statStartTicks = SDL_GetPerformanceCounter();
-//	uint64_t statStartClock = mainCPU.clock;
-//	bool statMotorSeen = false;
 
 #ifdef CPU_THREAD_OVERFLOW_COMPENSATION
 //	float overflow = 0.0;
@@ -322,6 +299,10 @@ WriteLog("CPU: SDL_SemWait(mainSem);\n");
 		// There are exactly 800 slices of 21.333 cycles per frame, so it works
 		// out evenly.
 		// [Actually, seems it's 786 slices of 21.666 cycles per frame]
+
+		// Own the floppy drive state for the whole frame (one lock instead of one
+		// per disk access).  GUI-side inserts/ejects wait for the frame to end.
+		floppyDrive[0].BeginCPUFrame();
 
 		// Set our frame cycle counter to the correct # of cycles at the start
 		// of this frame
@@ -424,63 +405,11 @@ VC, from line 0-5 and 198-261 is the VBL interval, with vertical retrace occurin
 		}
 
 		bool turboNext = (blocker == TB_NONE);
-/*
-		statFrames[blocker]++;
 
-		if (blocker != TB_DISABLED && blocker != TB_MOTOR_OFF) {
-			statMotorSeen = true;
-		}
+		// Done with the drive for this frame (the turbo decision above was the
+		// last thing that needed it)
+		floppyDrive[0].EndCPUFrame();
 
-		if ((SDL_GetPerformanceCounter() - statStartTicks) >= SDL_GetPerformanceFrequency())
-		{
-			if (statMotorSeen && (statLines < 300))
-			{
-				statLines++;
-
-				double seconds = (double)(SDL_GetPerformanceCounter() - statStartTicks) / (double)SDL_GetPerformanceFrequency();
-				double emulated = (double)(mainCPU.clock - statStartClock) / 1020484.32;
-				char line[256];
-				int len = snprintf(line, sizeof(line), "Turbo stats: %.2fx real time; frames:", (seconds > 0 ? emulated / seconds : 0.0));
-
-				for(int i=0; i<TB_COUNT; i++) {
-					if (statFrames[i] && (len < (int)sizeof(line) - 40)) {
-						len += snprintf(line + len, sizeof(line) - len, " %s=%u", turboBlockerName[i], statFrames[i]);
-					}
-				}
-
-				WriteLog("%s\n", line);
-			}
-
-			for(int i=0; i<TB_COUNT; i++) {
-				statFrames[i] = 0;
-			}
-
-			statMotorSeen = false;
-			statStartTicks = SDL_GetPerformanceCounter();
-			statStartClock = mainCPU.clock;
-		}
-
-		if (turboNext != turboWasOn)
-		{
-			if (turboLogCount < 200)
-			{
-				turboLogCount++;
-
-				if (turboNext) {
-					WriteLog("Turbo: ON  (clock %llu)\n", (unsigned long long)mainCPU.clock);
-				} else {
-					double seconds = (double)(SDL_GetPerformanceCounter() - turboStartTicks) / (double)SDL_GetPerformanceFrequency();
-					double emulated = (double)(mainCPU.clock - turboStartClock) / 1020484.32;
-					WriteLog("Turbo: OFF (%s) after %.2f s emulated in %.2f s real = %.1fx\n",
-						turboBlockerName[blocker], emulated, seconds, (seconds > 0 ? emulated / seconds : 0.0));
-				}
-			}
-
-			turboStartClock = mainCPU.clock;
-			turboStartTicks = SDL_GetPerformanceCounter();
-			turboWasOn = turboNext;
-		}
-*/
 		turboFrame = turboNext;
 
 		if (turboNext) {

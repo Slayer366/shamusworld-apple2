@@ -20,6 +20,8 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <mutex>
+#include <atomic>
+#include <thread>
 
 enum { DT_EMPTY = 0, DT_WOZ, DT_DOS33, DT_DOS33_HDR, DT_PRODOS, DT_NYBBLE,
 	DFT_UNKNOWN };
@@ -57,6 +59,12 @@ class FloppyDrive
 		void ControlStepper(uint8_t addr);
 		void ControlMotor(uint8_t addr);
 
+		// CPU thread: bracket each emulated frame with these.  BeginCPUFrame
+		// politely steps aside if the GUI thread is waiting for the drive, so
+		// back-to-back turbo frames can't starve it.
+		void BeginCPUFrame(void);
+		void EndCPUFrame(void);
+
 		bool IsMotorOn(void) const;
 		// Disk turbo support: is there a usable image in the active drive, and has the
 		// CPU touched the disk (data register or head stepper) within 'window' cycles?
@@ -82,18 +90,31 @@ class FloppyDrive
 		uint8_t diskType[2];
 		bool imageDirty[2];
 		uint8_t motorOn;
-		uint8_t activeDrive;
-		uint8_t ioMode;
+//		uint8_t activeDrive;
+		std::atomic<uint8_t> activeDrive;	// Written by the CPU thread, read by the GUI
+//		uint8_t ioMode;
+		std::atomic<uint8_t> ioMode;
 	public: // temp, for testing...  :-P
 		uint8_t dataRegister;
 	private:
 		uint8_t phase[2];
 		uint8_t headPos[2];
-		bool ioHappened;
-		// Protect image pointers and all drive state shared by the CPU and GUI
-		// threads. Recursive because public operations call other public helpers
+//		bool ioHappened;
+		std::atomic<bool> ioHappened;
+		// Locking model (replaces taking a lock on every single I/O access):
+		//  * The CPU thread owns the drive state while it runs a frame.  It takes
+		//    stateMutex ONCE per frame (BeginCPUFrame/EndCPUFrame) instead of once
+		//    per soft-switch access and once per sequencer tick.
+		//  * Anything that swaps or frees an image (LoadImage, EjectImage,
+		//    SwapImages, LoadState, ...) runs on the GUI/main thread and takes the
+		//    same mutex, so it can never overlap a frame in progress.  They wait
+		//    for the end of the current frame at most.
+		//  * Read-only queries the GUI makes (IsEmpty, ImageName) run on the same
+		//    thread as every writer of that data, so they need no lock.
+		// Recursive because public operations call other public helpers
 		// (e.g. EjectImage -> SaveImage, LoadState -> EjectImage).
 		mutable std::recursive_mutex stateMutex;
+		std::atomic<int> guiWaiters;	// GUI-side lockers waiting for/holding the mutex
 		bool DriveHasUsableImage(uint8_t driveNum) const;
 
 		uint64_t lastAccessClock;	// CPU clock of the last disk data/stepper access

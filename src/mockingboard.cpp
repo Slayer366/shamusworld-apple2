@@ -101,9 +101,98 @@ bool MBIsActive(void)
 // still asking for service after the handler has run, the 6502 will be
 // interrupted again.
 //
-static void UpdateIRQ(void)
+static uint32_t mbPending = 0;		// CPU cycles not yet applied to the 6522s
+static uint32_t mbHorizon = 32768;	// Flush when mbPending reaches this
+static bool mbIrqLevel = false;		// Last computed 6522 IRQ level (all boards)
+static const uint32_t MB_MAX_BATCH = 32768;	// Keeps a batch inside Run()'s uint16_t
+
+// Cycles until the earliest event that could set an IFR bit on its own
+static uint32_t ViaCyclesToEvent(const V6522VIA & via)
 {
 //	if (mb[0].via[0].IrqActive() || mb[0].via[1].IrqActive())
+//	bool irq = false;
+	uint32_t h = MB_MAX_BATCH;
+
+	// Timer 1 flags on underflow when free running, or when armed (one shot)
+	if ((via.acr & 0x40) || via.t1Armed)
+	{
+		int32_t c = via.timer1counter + 1;
+		h = (c < 1 ? 1 : ((uint32_t)c < h ? (uint32_t)c : h));
+	}
+
+	if (via.t2Armed)
+	{
+		int32_t c = via.timer2counter + 1;
+		h = (c < 1 ? 1 : ((uint32_t)c < h ? (uint32_t)c : h));
+	}
+
+	return h;
+}
+
+static void MBRecalcHorizon(void)
+{
+	uint32_t h = MB_MAX_BATCH;
+
+	for (int board = 0; board < MB_MAX_BOARDS; board++)
+	{
+//		if (boardInstalled[board] && (mb[board].via[0].IrqActive() || mb[board].via[1].IrqActive()))
+//			irq = true;
+		if (!boardInstalled[board]) {
+			continue;
+		}
+
+		for (int chip = 0; chip < 2; chip++)
+		{
+			uint32_t e = ViaCyclesToEvent(mb[board].via[chip]);
+			if (e < h) {
+				h = e;
+			}
+		}
+	}
+mbHorizon = h;
+}
+
+// Bring the 6522s up to date with the CPU
+static void MBSync(void)
+{
+	if (mbPending == 0) {
+		return;
+ 	}
+
+	uint16_t cycles = (uint16_t)mbPending;
+	mbPending = 0;
+
+	for (int board = 0; board < MB_MAX_BOARDS; board++)
+	{
+		if (!boardInstalled[board]) {
+			continue;
+		}
+
+		mb[board].via[0].Run(cycles);
+		mb[board].via[1].Run(cycles);
+	}
+}
+
+//
+// Drive the CPU's IRQ line from the 6522s.  This is a level: if a chip is
+// still asking for service after the handler has run, the 6502 will be
+// interrupted again.
+//
+static void ApplyIRQ(bool mbIrq)
+{
+	// The Mouse Card shares the IRQ line
+	bool irq = mbIrq || MouseCardIRQActive();
+
+	if (irq) {
+		mainCPU.cpuFlags |= V65C02_ASSERT_LINE_IRQ;
+	} else {
+		mainCPU.cpuFlags &= ~V65C02_ASSERT_LINE_IRQ;
+	}
+}
+
+// Recompute the 6522 IRQ level from the chips' flags, then drive the line
+static void UpdateIRQ(void)
+{
 	bool irq = false;
 
 	for (int board = 0; board < MB_MAX_BOARDS; board++)
@@ -113,31 +202,12 @@ static void UpdateIRQ(void)
 		}
 	}
 
-	// The Mouse Card shares the IRQ line
-	if (MouseCardIRQActive()) {
-		irq = true;
-	}
-
-	if (irq) {
-		mainCPU.cpuFlags |= V65C02_ASSERT_LINE_IRQ;
-	} else {
-		mainCPU.cpuFlags &= ~V65C02_ASSERT_LINE_IRQ;
-	}
+	mbIrqLevel = irq;
+	ApplyIRQ(irq);
 }
-
 
 void MBReset(void)
 {
-/*
-	mb[0].via[0].id = 0;
-	mb[0].via[1].id = 1;
-	mb[0].ay[0].id = 0;
-	mb[0].ay[1].id = 1;
-	mb[0].via[0].Reset();
-	mb[0].via[1].Reset();
-	mb[0].ay[0].Reset();
-	mb[0].ay[1].Reset();
-*/
 	for (int board = 0; board < MB_MAX_BOARDS; board++)
 	{
 		// (The chip ids are only used for logging: 0/1 = first board's chips,
@@ -152,6 +222,8 @@ void MBReset(void)
 		mb[board].ay[1].Reset();
 	}
 	SpeechReset();
+	mbPending = 0;
+	MBRecalcHorizon();
 	UpdateIRQ();
 }
 
@@ -191,6 +263,7 @@ static bool IsSC01Mode(const V6522VIA & via)
 static void MBWrite(int board, int chipNum, uint8_t reg, uint8_t byte)
 {
 	NoteMBActivity();
+	MBSync();
 	V6522VIA & via = mb[board].via[chipNum];
 	via.Write(reg, byte);
 
@@ -223,6 +296,7 @@ static void MBWrite(int board, int chipNum, uint8_t reg, uint8_t byte)
 		break;
 	}
 
+	MBRecalcHorizon();
 	UpdateIRQ();
 }
 
@@ -230,9 +304,11 @@ static void MBWrite(int board, int chipNum, uint8_t reg, uint8_t byte)
 static uint8_t MBRead(int board, int chipNum, uint8_t reg)
 {
 	NoteMBActivity();
+	MBSync();
 	uint8_t value = mb[board].via[chipNum].Read(reg);
 
-	// Reading registers can clear interrupt flags
+	// Reading registers can clear interrupt flags and restart timers
+	MBRecalcHorizon();
 	UpdateIRQ();
 	return value;
 }
@@ -241,26 +317,44 @@ static uint8_t MBRead(int board, int chipNum, uint8_t reg)
 void MBRun(uint16_t cycles)
 {
 	// The Apple's RESET line goes to every card in the slots
-	if (mainCPU.cpuFlags & V65C02_ASSERT_LINE_RESET)
+	if (mainCPU.cpuFlags & V65C02_ASSERT_LINE_RESET) {
 		MBReset();
-
-	for (int board = 0; board < MB_MAX_BOARDS; board++)
-	{
-		if (!boardInstalled[board]) {
-			continue;
-		}
-
-		mb[board].via[0].Run(cycles);
-		mb[board].via[1].Run(cycles);
 	}
 
-	SpeechRun(cycles);		// May raise flags on the 6522s
-	UpdateIRQ();
+	if (!boardInstalled[0] && !boardInstalled[1])
+	{
+		// Nothing to run, but the Mouse Card still shares the IRQ line
+		ApplyIRQ(false);
+		return;
+	}
+
+	// The speech chips only need attention while a phoneme is playing.  When
+	// one finishes it raises a flag on a 6522, so the IRQ level is recomputed
+	if (SpeechIsActive())
+	{
+		SpeechRun(cycles);
+		UpdateIRQ();
+	}
+
+	mbPending += cycles;
+
+	if (mbPending >= mbHorizon)
+	{
+		MBSync();
+		MBRecalcHorizon();
+		UpdateIRQ();
+		return;
+	}
+
+	// The 6522 IRQ level wouldn't have changed since it was last computed, but
+	// the Mouse Card's can, so that's still re-evaluated.
+	ApplyIRQ(mbIrqLevel);
 }
 
 
 void MBSaveState(FILE * file)
 {
+	MBSync();
 	fwrite(mbStateTag, 1, sizeof(mbStateTag), file);
 	fwrite(&mb[0], 1, sizeof(struct MOCKINGBOARD), file);
 	fwrite(&mb[1], 1, sizeof(struct MOCKINGBOARD), file);
@@ -285,6 +379,8 @@ void MBLoadState(FILE * file)
 	if (fread(&mb[1], 1, sizeof(struct MOCKINGBOARD), file));
 //	if (fread(&speech, 1, sizeof(speech), file));
 	if (fread(speech, 1, sizeof(speech), file));
+	mbPending = 0;
+	MBRecalcHorizon();
 	UpdateIRQ();
 }
 
@@ -304,7 +400,11 @@ template <int BOARD> static uint8_t SlotPageR(uint16_t address)
 	{
 		NoteMBActivity();
 //		return SSI263Read(address & 0x07);
-		return SSI263Read(BOARD, address & 0x07);
+//		return SSI263Read(BOARD, address & 0x07);
+		MBSync();
+		uint8_t value = SSI263Read(BOARD, address & 0x07);
+		UpdateIRQ();	// A read can clear the 6522 flag it raised
+		return value;
 	}
 
 	uint8_t regNum = address & 0x0F;
@@ -320,8 +420,10 @@ template <int BOARD> static void SlotPageW(uint16_t address, uint8_t byte)
 	if (IsSpeechAddress(address))
 	{
 		NoteMBActivity();
+		MBSync();
 //		SSI263Write(address & 0x07, byte);
 		SSI263Write(BOARD, address & 0x07, byte);
+		MBRecalcHorizon();
 		UpdateIRQ();
 		return;
 	}
