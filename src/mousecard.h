@@ -8,9 +8,7 @@
 // tiny 65C02 stub that pokes the card's I/O space ($C0n0-$C0nF) so that the
 // emulator can do the work.  Software only ever sees the documented firmware
 // interface (the screen holes, the entry points, the signature bytes), which is
-// all that well behaved Apple II mouse software uses.  The $Cn00 entry point also
-// provides the card's BASIC interface (PR#n/IN#n), which is how, for example,
-// MousePaint's startup program talks to the card.
+// all that well behaved Apple II mouse software uses.
 //
 
 #ifndef __MOUSECARD_H__

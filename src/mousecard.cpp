@@ -417,13 +417,18 @@ static void DoSetMouse(uint8_t slot, uint8_t mode)
 
 	if (turningOn)
 	{
-		// Start from what the pointer is doing right now, so that there's no
-		// spurious "moved" or interrupt right away
+		// Start the interrupt tracking from what the pointer is doing right now, so
+		// that there's no spurious movement/button interrupt right away.  The
+		// READMOUSE state (the position and button the next read is compared with
+		// for the "moved" and "was down" status bits) is deliberately left alone:
+		// some software (Dazzle Draw) switches the mouse off and back on around
+		// every single poll, and the change since its previous read has to survive
+		// that or it never sees a button press or a drag.
 		int32_t x, y;
 		GetPosition(c, x, y);
-		c.lastX = c.lastIRQX = x;
-		c.lastY = c.lastIRQY = y;
-		c.prevButton = c.lastButtonIRQ = hostButton.load() ? 1 : 0;
+		c.lastIRQX = x;
+		c.lastIRQY = y;
+		c.lastButtonIRQ = hostButton.load() ? 1 : 0;
 	}
 
 	if (!(mode & MODE_MOUSE_ON))
@@ -446,7 +451,23 @@ static void DoServeMouse(uint8_t slot)
 	uint8_t bits = (c.pendVBL ? STATUS_IRQ_VBL : 0) | (c.pendButton ? STATUS_IRQ_BUTTON : 0)
 		| (c.pendMove ? STATUS_IRQ_MOVE : 0);
 	ClearPending(c);
-	UpdateHoles(slot, bits);
+
+	// SERVEMOUSE reports why the interrupt happened and brings the position and
+	// the current button state up to date, but the "was down at the last read" and
+	// "moved since the last read" bits belong to READMOUSE: they describe what
+	// changed between READMOUSE calls.  Interrupt handlers call SERVEMOUSE and then
+	// READMOUSE, so if SERVEMOUSE used those up, READMOUSE would never see a press
+	// or a movement (Dazzle Draw then can't draw or pick tools).
+	int32_t x, y;
+	GetPosition(c, x, y);
+	uint8_t status = bits | (AppleReadMem(0x0778 + slot) & (STATUS_WAS_DOWN | STATUS_MOVED));
+
+	if (hostButton.load())
+		status |= STATUS_BUTTON_DOWN;
+
+	PutWord(0x0478, 0x0578, slot, x);
+	PutWord(0x04F8, 0x05F8, slot, y);
+	PutHole(0x0778, slot, status);
 	c.result = 0;
 }
 
