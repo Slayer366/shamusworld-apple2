@@ -551,9 +551,10 @@ void DiskSelector::DrawFilenames(SDL_Renderer * renderer)
 		}
 	}
 
-	// If a disk is selected, show it on the top line in inverse video
+	// If a disk is selected, show it on the top line with its own background and text colors
 	if (diskSelected > -1)
 	{
+/*
 		for(unsigned int i=0; i<65; i++)
 		{
 //			if (i >= fsList[diskSelected].image.length()) {
@@ -564,6 +565,15 @@ void DiskSelector::DrawFilenames(SDL_Renderer * renderer)
 //			GUI::DrawCharacter(renderer, i + 1, 0, fsList[diskSelected].image[i], true);
 			GUI::DrawCharacter(renderer, i + 1, 0, ActiveFiles()[diskSelected].image[i], true);
 		}
+*/
+		const std::string header = ActiveFiles()[diskSelected].image.substr(0, 65);
+		SDL_Rect headerRect = { FONT_WIDTH - 4, 0, (int)header.length() * FONT_WIDTH + 8, FONT_HEIGHT };
+		Uint8 oldR, oldG, oldB, oldA;
+		SDL_GetRenderDrawColor(renderer, &oldR, &oldG, &oldB, &oldA);
+		SDL_SetRenderDrawColor(renderer, 220, 190, 130, 255); // Warm ivory
+		SDL_RenderFillRect(renderer, &headerRect);
+		SDL_SetRenderDrawColor(renderer, oldR, oldG, oldB, oldA);
+		GUI::DrawStringColor(renderer, 1, 0, header.c_str(), 20, 72, 46); // Dark green
 	}
 
 	// Set render target back to default
@@ -902,10 +912,20 @@ static bool DrawSelection(SDL_Renderer * renderer, int oldSelection, int newSele
 //	if (newSelection >= 0 && newSelection < (int)fsList.size())
 	if (newSelection >= 0 && newSelection < (int)ActiveFiles().size())
 	{
+/*
 //		const std::string &name = fsList[newSelection].image;
 		const std::string &name = ActiveFiles()[newSelection].image;
 		for (unsigned int ch = 0; ch < 65 && ch < name.length(); ++ch)
 			GUI::DrawCharacter(renderer, ch + 1, 0, name[ch], true);
+*/
+		const std::string header = ActiveFiles()[newSelection].image.substr(0, 65);
+		SDL_Rect headerRect = { FONT_WIDTH - 4, 0, (int)header.length() * FONT_WIDTH + 8, FONT_HEIGHT };
+		Uint8 oldR, oldG, oldB, oldA;
+		SDL_GetRenderDrawColor(renderer, &oldR, &oldG, &oldB, &oldA);
+		SDL_SetRenderDrawColor(renderer, 220, 190, 130, 255); // Warm ivory
+		SDL_RenderFillRect(renderer, &headerRect);
+		SDL_SetRenderDrawColor(renderer, oldR, oldG, oldB, oldA);
+		GUI::DrawStringColor(renderer, 1, 0, header.c_str(), 20, 72, 46); // Dark green
 	}
 
 	SDL_SetRenderTarget(renderer, NULL);
