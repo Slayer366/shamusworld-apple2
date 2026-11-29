@@ -952,15 +952,28 @@ int main(int argc, char *argv[])
 	SpeechSetEnabled(settings.speechEnabled);
 	SpeechSetVolume(settings.speechVolume);
 
-	const char *commandLineHDImage = NULL;
-	const char *commandLineFloppyImage = NULL;
-	if (argc == 2) {
+//	const char *commandLineHDImage = NULL;
+//	const char *commandLineFloppyImage = NULL;
+	const char *commandLineHDImages[3] = { NULL, NULL, NULL };
+	const char *commandLineFloppyImages[3] = { NULL, NULL, NULL };
+	unsigned int commandLineHDImageCount = 0;
+	unsigned int commandLineFloppyImageCount = 0;
+	bool commandLineTooManyImages = (argc > 4);
+//	if (argc == 2) {
+	for (int arg = 1; arg < argc && arg <= 3; ++arg) {
 		bool isHardDisk = false;
-		bool recognized = ClassifyCommandLineImage(argv[1], isHardDisk);
-		if (recognized && isHardDisk)
-			commandLineHDImage = argv[1];
-		else
-			commandLineFloppyImage = argv[1];
+//		bool recognized = ClassifyCommandLineImage(argv[1], isHardDisk);
+//		if (recognized && isHardDisk) {
+//			commandLineHDImage = argv[1];
+//		} else {
+//			commandLineFloppyImage = argv[1];
+//		}
+		bool recognized = ClassifyCommandLineImage(argv[arg], isHardDisk);
+		if (recognized && isHardDisk) {
+			commandLineHDImages[commandLineHDImageCount++] = argv[arg];
+		} else {
+			commandLineFloppyImages[commandLineFloppyImageCount++] = argv[arg];
+		}
 	}
 
 	srand(time(NULL));			// Initialize RNG
@@ -1033,7 +1046,30 @@ int main(int argc, char *argv[])
 	}
 
 //	InstallHardDrive(SLOT7);
-	bool hdImageOK = InstallHardDrive(SLOT7, commandLineHDImage, commandLineFloppyImage != NULL);
+//	bool hdImageOK = InstallHardDrive(SLOT7, commandLineHDImage, commandLineFloppyImage != NULL);
+	const char *commandLineHDError = NULL;
+	const char *commandLineExtraHDImage = NULL;
+	bool hdImageOK = true;
+	if (commandLineHDImageCount) {
+		hdImageOK = false;
+		for (unsigned int i = 0; i < commandLineHDImageCount; ++i) {
+			if (HardDriveIsMounted()) {
+				if (!commandLineExtraHDImage) {
+					commandLineExtraHDImage = commandLineHDImages[i];
+				}
+				continue;
+			}
+			if (InstallHardDrive(SLOT7, commandLineHDImages[i], false)) {
+				hdImageOK = true;
+			} else if (!commandLineHDError) {
+				commandLineHDError = commandLineHDImages[i];
+			}
+		}
+	} else {
+		// Preserve the existing behavior of suppressing the configured hard drive
+		// when a floppy image was explicitly supplied on the command line.
+		hdImageOK = InstallHardDrive(SLOT7, NULL, commandLineFloppyImageCount != 0);
+	}
 
 	// Set up V65C02 execution context
 	memset(&mainCPU, 0, sizeof(V65C02REGS));
@@ -1082,12 +1118,30 @@ So we need to decouple the CPU thread from the host video thread, and have the C
 */
 
 // Load disk image if provided at CLI
-	if(commandLineFloppyImage)
-	{
-		if (!floppyDrive[0].LoadImage(commandLineFloppyImage))
-		{
-			printf( "Could not load floppy disk image: %s \n", commandLineFloppyImage);
-			ReportBadImage(commandLineFloppyImage);
+// Load command-line floppy images in the order supplied.  Failed images do
+// not consume a drive, so the next valid floppy still gets the first free slot.
+//	if(commandLineFloppyImage)
+//	{
+//		if (!floppyDrive[0].LoadImage(commandLineFloppyImage))
+//		{
+//			printf( "Could not load floppy disk image: %s \n", commandLineFloppyImage);
+//			ReportBadImage(commandLineFloppyImage);
+//		}
+//	}
+	uint8_t nextFloppyDrive = 0;
+	const char *commandLineExtraFloppyImage = NULL;
+	for (unsigned int i = 0; i < commandLineFloppyImageCount; ++i) {
+		if (nextFloppyDrive >= 2) {
+			if (!commandLineExtraFloppyImage) {
+				commandLineExtraFloppyImage = commandLineFloppyImages[i];
+			}
+			continue;
+		}
+		if (floppyDrive[0].LoadImage(commandLineFloppyImages[i], nextFloppyDrive)) {
+			++nextFloppyDrive;
+		} else {
+			printf("Could not load floppy disk image: %s \n", commandLineFloppyImages[i]);
+			ReportBadImage(commandLineFloppyImages[i]);
 		}
 	}
 
@@ -1115,11 +1169,33 @@ So we need to decouple the CPU thread from the host video thread, and have the C
 		}
 	}
 
-	if (!hdImageOK)
+//	if (!hdImageOK)
+//	{
+//		const char * hdName = (commandLineHDImage ? commandLineHDImage : settings.hd[0]);
+//		printf("Could not load hard disk image: %s \n", hdName);
+//		ReportBadImage(hdName);
+//	}
+	if (commandLineHDError) {
+		printf("Could not load hard disk image: %s \n", commandLineHDError);
+		ReportBadImage(commandLineHDError);
+	}
+	if (commandLineExtraHDImage) {
+		WriteLog("HD: A second hard drive image was supplied ('%s'); only one hard drive is supported.\n", commandLineExtraHDImage);
+		SpawnErrorMessage("Only one hard drive is supported");
+	}
+	if (!commandLineHDImageCount && !hdImageOK)
 	{
-		const char * hdName = (commandLineHDImage ? commandLineHDImage : settings.hd[0]);
-		printf("Could not load hard disk image: %s \n", hdName);
-		ReportBadImage(hdName);
+		//const char * hdName = settings.hd[0];
+		printf("Could not load hard disk image: %s \n", commandLineHDError);
+		ReportBadImage(commandLineHDError);
+	}
+	if (commandLineExtraFloppyImage) {
+		WriteLog("FLOPPY: A third floppy image was supplied ('%s'); only two floppy drives are available.\n", commandLineExtraFloppyImage);
+		SpawnErrorMessage("Only two floppy drives are supported");
+	}
+	if (commandLineTooManyImages) {
+		WriteLog("CLI: More than three image arguments supplied; arguments after the third were ignored.\n");
+		SpawnErrorMessage("Only three command-line images are supported");
 	}
 
 	running = true;
