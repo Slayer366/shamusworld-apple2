@@ -6,8 +6,6 @@ KNOWN ISSUES WITH APPLE2 EMULATOR
    folder (however that is defined in apple2.cfg); it should also allow the
    user to set the name of the disk image as well.
 
- - Saving/loading save states through the GUI doesn't work yet
-
  - 13 sector disks don't work yet
 
  - Scrolling though the list of disks to get to one near the end of the list
