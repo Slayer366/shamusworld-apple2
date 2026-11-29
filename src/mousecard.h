@@ -31,8 +31,8 @@ bool MouseCardInstalled(void);
 void MouseCardReset(void);				// Power on/RESET
 void MouseCardVBlank(void);				// Start of vertical blanking (once per frame)
 bool MouseCardIRQActive(void);			// Is the card asking for an interrupt?
-void MouseCardSaveState(FILE *);
-void MouseCardLoadState(FILE *);
+bool MouseCardSaveState(FILE *);
+bool MouseCardLoadState(FILE *);
 
 // Safe to call from any thread
 bool MouseCardIsActive(void);			// Installed *and* the software has turned the mouse on

@@ -312,6 +312,59 @@ static uint64_t lastSpeakerActivityCycle = 0;
 static bool speakerActivitySeen = false;
 static const uint64_t SPEAKER_ACTIVITY_TIMEOUT = 204097;	// 0.2 seconds at 1.0204832 MHz
 
+
+struct SoundStateRecord
+{
+	uint8_t speakerState;
+	uint8_t reserved[3];
+	uint64_t lastActivityCycle;
+	uint8_t activitySeen;
+};
+
+bool SoundSaveState(FILE *file)
+{
+	const uint8_t tag[4] = { 'S', 'N', 'D', '1' };
+	SoundStateRecord state = {};
+	state.speakerState = (uint8_t)speakerState;
+	state.lastActivityCycle = lastSpeakerActivityCycle;
+	state.activitySeen = (uint8_t)speakerActivitySeen;
+	return fwrite(tag, 1, sizeof(tag), file) == sizeof(tag) &&
+		fwrite(&state, 1, sizeof(state), file) == sizeof(state);
+}
+
+bool SoundLoadState(FILE *file)
+{
+	uint8_t tag[4];
+	SoundStateRecord state;
+	if (fread(tag, 1, sizeof(tag), file) != sizeof(tag) || memcmp(tag, "SND1", 4) != 0 ||
+		fread(&state, 1, sizeof(state), file) != sizeof(state) ||
+		state.speakerState > 1 || state.activitySeen > 1)
+	{
+		return false;
+	}
+
+	speakerState = state.speakerState != 0;
+	sample = speakerState ? amplitude[ampPtr] : 0;
+	lastSpeakerActivityCycle = state.lastActivityCycle;
+	speakerActivitySeen = state.activitySeen != 0;
+
+	// The host output queue and resampler are not emulated hardware.  Discard
+	// stale samples and restart their filter history to avoid replaying audio
+	// from the pre-load timeline.
+	if (soundInitialized) {
+		SDL_LockAudioDevice(device);
+	}
+	soundBufferRead = soundBufferWrite = soundBufferPos = 0;
+	resamplePhase = resampleIntegral = 0.0;
+	resampleStep = 1.0;
+	dcMBLeft = dcMBRight = dcSpeaker = DCBlocker();
+	lastFrameL = lastFrameR = 0;
+	if (soundInitialized) {
+		SDL_UnlockAudioDevice(device);
+	}
+	return true;
+}
+
 // If 'discardOutput' is true (disk turbo), nothing is queued: samples made
 // faster than real time would only overflow the audio buffer.  The AY
 // generators aren't stepped either.  Disk turbo only runs while the

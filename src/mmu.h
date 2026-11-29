@@ -2,6 +2,7 @@
 #define __MMU_H__
 
 #include <stdint.h>
+#include <stdio.h>
 
 // Macros for function pointers
 #define READFUNC(x) uint8_t (* x)(uint16_t)
@@ -26,6 +27,8 @@ uint8_t AppleReadMem(uint16_t);
 void AppleWriteMem(uint16_t, uint8_t);
 void SwitchLC(void);
 uint8_t ReadFloatingBus(uint16_t);
+bool MMUSaveState(FILE *);
+bool MMULoadState(FILE *);
 
 #endif	// __MMU_H__
 

@@ -206,6 +206,11 @@ static void UpdateIRQ(void)
 	ApplyIRQ(irq);
 }
 
+void MBRecomputeIRQ(void)
+{
+	UpdateIRQ();
+}
+
 void MBReset(void)
 {
 	for (int board = 0; board < MB_MAX_BOARDS; board++)
@@ -223,6 +228,11 @@ void MBReset(void)
 	}
 	SpeechReset();
 	mbPending = 0;
+
+	// This activity timestamp only suppresses disk turbo; it belongs to the
+	// host execution session, not the emulated VIA/AY state.
+	lastMBActivityCycle = 0;
+	mbActivitySeen = false;
 	MBRecalcHorizon();
 	UpdateIRQ();
 }
@@ -352,7 +362,7 @@ void MBRun(uint16_t cycles)
 }
 
 
-void MBSaveState(FILE * file)
+bool MBSaveState(FILE * file)
 {
 	MBSync();
 	fwrite(mbStateTag, 1, sizeof(mbStateTag), file);
@@ -360,28 +370,40 @@ void MBSaveState(FILE * file)
 	fwrite(&mb[1], 1, sizeof(struct MOCKINGBOARD), file);
 //	fwrite(&speech, 1, sizeof(speech), file);
 	fwrite(speech, 1, sizeof(speech), file);
+	return !ferror(file);
 }
 
 
-void MBLoadState(FILE * file)
+bool MBLoadState(FILE * file)
 {
 	char tag[4] = { 0, 0, 0, 0 };
 
 	if ((fread(tag, 1, sizeof(tag), file) != sizeof(tag)) || (memcmp(tag, mbStateTag, sizeof(tag)) != 0))
 	{
-		// Old (or truncated) state: leave the board in its reset state
-		WriteLog("MB: Save state has no compatible Mockingboard data, resetting it.\n");
-		MBReset();
-		return;
+		// Reject old, truncated, or incompatible state data without changing the live board.
+		WriteLog("MB: Save state has no compatible Mockingboard data.\n");
+//		MBReset();
+		return false;
 	}
 
-	if (fread(&mb[0], 1, sizeof(struct MOCKINGBOARD), file));
-	if (fread(&mb[1], 1, sizeof(struct MOCKINGBOARD), file));
-//	if (fread(&speech, 1, sizeof(speech), file));
-	if (fread(speech, 1, sizeof(speech), file));
+//	if (fread(&mb[0], 1, sizeof(struct MOCKINGBOARD), file));
+//	if (fread(&mb[1], 1, sizeof(struct MOCKINGBOARD), file));
+////if (fread(&speech, 1, sizeof(speech), file));
+//	if (fread(speech, 1, sizeof(speech), file));
+	MOCKINGBOARD loaded[MB_MAX_BOARDS];
+	decltype(speech) loadedSpeech;
+	if (fread(&loaded[0], 1, sizeof(loaded[0]), file) != sizeof(loaded[0]) ||
+		fread(&loaded[1], 1, sizeof(loaded[1]), file) != sizeof(loaded[1]) ||
+		fread(loadedSpeech, 1, sizeof(speech), file) != sizeof(speech))
+	{
+		return false;
+	}
+	memcpy(mb, loaded, sizeof(mb));
+	memcpy(speech, loadedSpeech, sizeof(speech));
 	mbPending = 0;
 	MBRecalcHorizon();
 	UpdateIRQ();
+	return true;
 }
 
 

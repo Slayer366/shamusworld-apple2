@@ -10,6 +10,9 @@ enum { APPLE_TYPE_II, APPLE_TYPE_IIE, APPLE_TYPE_IIC };
 // Exported functions
 
 void SetPowerState(void);
+void RequestSaveApple2State(void);
+void RequestLoadApple2State(void);
+void NotifyFloppyImageLoaded(uint8_t driveNum);
 bool LoadImg(char * filename, uint8_t * ram, int size);
 
 // Global variables (exported)

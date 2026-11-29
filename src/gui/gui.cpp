@@ -366,11 +366,13 @@ void GUI::MouseDown(int32_t x, int32_t y, uint32_t buttons)
 		break;
 	// Save state
 	case 4:
-		SpawnMessage("*** SAVE STATE ***");
+//		SpawnMessage("*** SAVE STATE ***");
+		RequestSaveApple2State();
 		break;
 	// Load state
 	case 5:
-		SpawnMessage("*** LOAD STATE ***");
+//		SpawnMessage("*** LOAD STATE ***");
+		RequestLoadApple2State();
 		break;
 	// Configuration
 	case 6:

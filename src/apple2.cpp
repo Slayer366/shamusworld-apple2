@@ -108,6 +108,13 @@ uint8_t lcState = 0x02;
 uint8_t blinkTimer = 0;
 
 static bool running = true;					// Machine running state flag...
+static bool pendingSaveState = false;
+static bool pendingLoadState = false;
+static bool loadingRollbackState = false;
+static bool autoStateLoadAttempted = false;
+static volatile bool resetCpuThreadState = false;
+static double cyclesForSample = 0.0;
+static const double cyclesPerSample = APPLE2_CPU_CLOCK_HZ / SAMPLE_RATE;
 static uint64_t startTicks;
 static bool pauseMode = false;
 static bool fullscreenDebounce = false;
@@ -124,8 +131,9 @@ static uint8_t keyDelay = 0;
 
 // Local functions
 
-static void SaveApple2State(const char * filename);
+static bool SaveApple2State(const char * filename);
 static bool LoadApple2State(const char * filename);
+static void ProcessPendingStateRequest(void);
 static void ResetApple2State(void);
 static void AppleTimer(uint16_t);
 
@@ -280,6 +288,11 @@ int CPUThreadFunc(void * data)
 
 	do
 	{
+		if (resetCpuThreadState) {
+			turboSessionActive = false;
+			turboFrame = false;
+			resetCpuThreadState = false;
+		}
 //uint64_t cpuFrameTickStart = SDL_GetPerformanceCounter();
 //uint64_t oldClock = mainCPU.clock;
 sampleCount = 0;
@@ -474,131 +487,318 @@ bool LoadImg(char * filename, uint8_t * ram, int size)
 	return true;
 }
 
-const uint8_t stateHeader[19] = "APPLE2SAVESTATE1.2";
-static void SaveApple2State(const char * filename)
-{
-	WriteLog("Main: Saving Apple2 state...\n");
-	FILE * file = fopen(filename, "wb");
+static const uint8_t stateHeader[19] = "APPLE2SAVESTATE2.1";
 
-	if (!file)
-	{
-		WriteLog("Could not open file \"%s\" for writing!\n", filename);
-		return;
+static bool WriteBytes(FILE *file, const void *data, size_t size)
+{
+	return fwrite(data, 1, size, file) == size;
+}
+
+static bool ReadBytes(FILE *file, void *data, size_t size)
+{
+	return fread(data, 1, size, file) == size;
+}
+
+static bool SaveApple2State(const char * filename)
+{
+	if (!filename || !filename[0]) return false;
+
+	std::string temporaryName(filename);
+	temporaryName += ".tmp";
+	WriteLog("Main: Saving Apple2 state to '%s'...\n", filename);
+	FILE *file = fopen(temporaryName.c_str(), "wb");
+
+	if (!file) {
+		WriteLog("Could not open temp state file '%s' for writing!\n", temporaryName.c_str());
+		return false;
 	}
 
-	// Write out header
-	fwrite(stateHeader, 1, 18, file);
+	// Never persist process-local function pointers from V65C02REGS.
+	V65C02REGS cpuState = mainCPU;
+	cpuState.RdMem = NULL;
+	cpuState.WrMem = NULL;
+	cpuState.Timer = NULL;
 
-	// Write out CPU state
-	fwrite(&mainCPU, 1, sizeof(mainCPU), file);
+	bool ok = WriteBytes(file, stateHeader, sizeof(stateHeader) - 1) &&
+		WriteBytes(file, &cpuState, sizeof(cpuState)) &&
+		WriteBytes(file, ram, sizeof(ram)) &&
+		WriteBytes(file, ram2, sizeof(ram2));
 
-	// Write out main memory
-	fwrite(ram, 1, 0x10000, file);
-	fwrite(ram2, 1, 0x10000, file);
+	const uint8_t machineFlags[] = {
+		(uint8_t)keyDown,
+		(uint8_t)openAppleDown,
+		(uint8_t)closedAppleDown,
+		(uint8_t)store80Mode,
+		(uint8_t)vbl,
+		(uint8_t)intCXROM,
+		(uint8_t)slotC3ROM,
+		(uint8_t)intC8ROM,
+		(uint8_t)ramrd,
+		(uint8_t)ramwrt,
+		(uint8_t)altzp,
+		(uint8_t)ioudis,
+		(uint8_t)dhires,
+		(uint8_t)flash,
+		(uint8_t)textMode,
+		(uint8_t)mixedMode,
+		(uint8_t)displayPage2,
+		(uint8_t)hiRes,
+		(uint8_t)alternateCharset,
+		(uint8_t)col80Mode,
+		lcState,
+		lastKeyPressed,
+		blinkTimer
+	};
+	if (ok) ok = WriteBytes(file, machineFlags, sizeof(machineFlags));
 
-	// Write out state variables
-	fputc((uint8_t)keyDown, file);
-	fputc((uint8_t)openAppleDown, file);
-	fputc((uint8_t)closedAppleDown, file);
-	fputc((uint8_t)store80Mode, file);
-	fputc((uint8_t)vbl, file);
-	fputc((uint8_t)intCXROM, file);
-	fputc((uint8_t)slotC3ROM, file);
-	fputc((uint8_t)intC8ROM, file);
-	fputc((uint8_t)ramrd, file);
-	fputc((uint8_t)ramwrt, file);
-	fputc((uint8_t)altzp, file);
-	fputc((uint8_t)ioudis, file);
-	fputc((uint8_t)dhires, file);
-	fputc((uint8_t)flash, file);
-	fputc((uint8_t)textMode, file);
-	fputc((uint8_t)mixedMode, file);
-	fputc((uint8_t)displayPage2, file);
-	fputc((uint8_t)hiRes, file);
-	fputc((uint8_t)alternateCharset, file);
-	fputc((uint8_t)col80Mode, file);
-	fputc(lcState, file);
+	if (ok) ok = WriteBytes(file, &cyclesForSample, sizeof(cyclesForSample));
+	if (ok) ok = MMUSaveState(file);
+	if (ok) ok = floppyDrive[0].SaveState(file);
+	if (ok) ok = HardDriveSaveState(file);
+	if (ok) ok = MBSaveState(file);
+	if (ok) ok = MouseCardSaveState(file);
+	if (ok) ok = SoundSaveState(file);
 
-	// Write out floppy state
-	floppyDrive[0].SaveState(file);
+	if (ok && fflush(file) != 0) ok = false;
+	if (fclose(file) != 0) ok = false;
 
-	// Write out Mockingboard state
-	MBSaveState(file);
+	if (!ok) {
+		WriteLog("State save failed while writing '%s'; the previous save was left untouched.\n", filename);
+		remove(temporaryName.c_str());
+		return false;
+	}
 
-	// Write out Mouse Card state
-	MouseCardSaveState(file);
-	fclose(file);
+	// rename() replaces an existing target atomically on POSIX filesystems.
+	// Keep the temporary file in the same directory.
+	if (rename(temporaryName.c_str(), filename) != 0) {
+		WriteLog("Could not replace state file '%s' (errno %d).\n", filename, errno);
+		remove(temporaryName.c_str());
+		return false;
+	}
+
+	WriteLog("Main: Apple2 state saved.\n");
+	return true;
 }
 
 static bool LoadApple2State(const char * filename)
 {
-	WriteLog("Main: Loading Apple2 state...\n");
-	FILE * file = fopen(filename, "rb");
+	if (!filename || !filename[0]) return false;
+	WriteLog("Main: Loading Apple2 state from '%s'...\n", filename);
+	FILE *file = fopen(filename, "rb");
 
-	if (!file)
-	{
-		WriteLog("Could not open file \"%s\" for reading!\n", filename);
+	if (!file) {
+		WriteLog("Could not open file '%s' for reading!\n", filename);
 		return false;
 	}
 
-	uint8_t buffer[18];
-	if (fread(buffer, 1, 18, file));
+	std::string rollbackName;
+	bool haveRollback = false;
+	if (!loadingRollbackState) {
+		rollbackName = filename;
+		rollbackName += ".rollback";
+		if (!SaveApple2State(rollbackName.c_str())) {
+			fclose(file);
+			WriteLog("Could not create a rollback snapshot; refusing to risk a partial load.\n");
+			return false;
+		}
+		haveRollback = true;
+	}
+	auto finishFailedLoad = [&]() {
+		if (haveRollback) {
+			loadingRollbackState = true;
+			bool restored = LoadApple2State(rollbackName.c_str());
+			loadingRollbackState = false;
+			remove(rollbackName.c_str());
+			if (!restored)
+				WriteLog("CRITICAL: Could not restore the pre-load machine after a failed state load.\n");
+		}
+		return false;
+	};
 
-	// Sanity check...
-	if (memcmp(buffer, stateHeader, 18) != 0)
-	{
+	uint8_t header[sizeof(stateHeader) - 1];
+	V65C02REGS cpuState;
+	uint8_t loadedRAM[sizeof(ram)];
+	uint8_t loadedRAM2[sizeof(ram2)];
+	uint8_t machineFlags[23];
+	double loadedCyclesForSample = 0.0;
+	bool ok = ReadBytes(file, header, sizeof(header)) &&
+		memcmp(header, stateHeader, sizeof(header)) == 0 &&
+		ReadBytes(file, &cpuState, sizeof(cpuState)) &&
+		ReadBytes(file, loadedRAM, sizeof(loadedRAM)) &&
+		ReadBytes(file, loadedRAM2, sizeof(loadedRAM2)) &&
+		ReadBytes(file, machineFlags, sizeof(machineFlags)) &&
+		ReadBytes(file, &loadedCyclesForSample, sizeof(loadedCyclesForSample)) &&
+		loadedCyclesForSample >= 0.0 && loadedCyclesForSample < cyclesPerSample;
+
+	// Reject malformed boolean fields before changing any live machine state.
+	if (ok) {
+		for (unsigned i = 0; i < 20; ++i) {
+			if (machineFlags[i] > 1) { ok = false; break; }
+		}
+	}
+	if (!ok) {
 		fclose(file);
-		WriteLog("File \"%s\" is not a valid Apple2 save state file!\n", filename);
-		return false;
+		WriteLog("File '%s' is truncated, corrupt, or an unsupported save-state version.\n", filename);
+		return finishFailedLoad();
 	}
 
-	// Read CPU state
-	if (fread(&mainCPU, 1, sizeof(mainCPU), file));
+	// The fixed-size core record is valid and staged. Only now create the
+	// rollback snapshot; malformed or truncated files do not needlessly write
+	// the current machine state to storage.
+	if (!loadingRollbackState) {
+		rollbackName = filename;
+		rollbackName += ".rollback";
+		if (!SaveApple2State(rollbackName.c_str())) {
+			fclose(file);
+			WriteLog("Could not create a rollback snapshot; refusing to risk a partial load.\n");
+			return false;
+		}
+		haveRollback = true;
+	}
 
-	// Read main memory
-	if (fread(ram, 1, 0x10000, file));
-	if (fread(ram2, 1, 0x10000, file));
-
-	// Read in state variables
-	keyDown = (bool)fgetc(file);
-	openAppleDown = (bool)fgetc(file);
-	closedAppleDown = (bool)fgetc(file);
-	store80Mode = (bool)fgetc(file);
-	vbl = (bool)fgetc(file);
-	intCXROM = (bool)fgetc(file);
-	slotC3ROM = (bool)fgetc(file);
-	intC8ROM = (bool)fgetc(file);
-	ramrd = (bool)fgetc(file);
-	ramwrt = (bool)fgetc(file);
-	altzp = (bool)fgetc(file);
-	ioudis = (bool)fgetc(file);
-	dhires = (bool)fgetc(file);
-	flash = (bool)fgetc(file);
-	textMode = (bool)fgetc(file);
-	mixedMode = (bool)fgetc(file);
-	displayPage2 = (bool)fgetc(file);
-	hiRes = (bool)fgetc(file);
-	alternateCharset = (bool)fgetc(file);
-	col80Mode = (bool)fgetc(file);
-	lcState = fgetc(file);
-
-	// Read in floppy state
-	floppyDrive[0].LoadState(file);
-
-	// Read in Mockingboard state
-	MBLoadState(file);
-
-	// Read in Mouse Card state (absent in older state files)
-	MouseCardLoadState(file);
+	// Core state is staged above.  Subsystem loaders validate their own records
+	// before committing their internal state.
+	if (!MMULoadState(file) || !floppyDrive[0].LoadState(file) || !HardDriveLoadState(file) ||
+		!MBLoadState(file) || !MouseCardLoadState(file) || !SoundLoadState(file) ||
+		fgetc(file) != EOF || ferror(file)) {
+		fclose(file);
+		WriteLog("A hardware record in '%s' could not be restored, or the file has unexpected trailing data.\n", filename);
+		return finishFailedLoad();
+	}
 	fclose(file);
+	if (haveRollback) remove(rollbackName.c_str());
+
+	mainCPU = cpuState;
+	cyclesForSample = loadedCyclesForSample;
+	frameCycleStart = mainCPU.clock - mainCPU.overflow;
+	memcpy(ram, loadedRAM, sizeof(ram));
+	memcpy(ram2, loadedRAM2, sizeof(ram2));
+	keyDown = machineFlags[0] != 0;
+	openAppleDown = machineFlags[1] != 0;
+	closedAppleDown = machineFlags[2] != 0;
+	store80Mode = machineFlags[3] != 0;
+	vbl = machineFlags[4] != 0;
+	intCXROM = machineFlags[5] != 0;
+	slotC3ROM = machineFlags[6] != 0;
+	intC8ROM = machineFlags[7] != 0;
+	ramrd = machineFlags[8] != 0;
+	ramwrt = machineFlags[9] != 0;
+	altzp = machineFlags[10] != 0;
+	ioudis = machineFlags[11] != 0;
+	dhires = machineFlags[12] != 0;
+	flash = machineFlags[13] != 0;
+	textMode = machineFlags[14] != 0;
+	mixedMode = machineFlags[15] != 0;
+	displayPage2 = machineFlags[16] != 0;
+	hiRes = machineFlags[17] != 0;
+	alternateCharset = machineFlags[18] != 0;
+	col80Mode = machineFlags[19] != 0;
+	lcState = machineFlags[20];
+	lastKeyPressed = machineFlags[21];
+	blinkTimer = machineFlags[22];
 
 	// Make sure things are in a sane state before execution :-P
 	mainCPU.RdMem = AppleReadMem;
 	mainCPU.WrMem = AppleWriteMem;
 	mainCPU.Timer = AppleTimer;
 	ResetMMUPointers();
-
+	MBRecomputeIRQ();
+	resetCpuThreadState = true;
+	resetKeyDown = false;
+	// Host keyboard rollover and physical controller state are intentionally
+	// not restored.  Drop stale host key bookkeeping so a held key is not
+	// synthesized from the pre-load session.
+	keyDownCount = 0;
+	keyDelay = 0;
+	openAppleDown = false;
+	closedAppleDown = false;
 	return true;
+}
+
+static std::string ResolveStatePath(void)
+{
+	if (settings.autoStatePath[0]) return settings.autoStatePath;
+
+	// Drive 1 determines the savestate name whenever it contains
+	// a disk, even when a hard drive is mounted as well.
+	const char *image = floppyDrive[0].ImagePath(0);
+	if (!image || !image[0]) image = HardDriveGetImagePath();
+	if (image && image[0]) {
+		std::string path(image);
+		size_t slash = path.find_last_of("/\\");
+		size_t dot = path.find_last_of('.');
+		if (dot != std::string::npos && (slash == std::string::npos || dot > slash))
+			path.erase(dot);
+		path += ".sws";
+		return path;
+	}
+	return "SaveState.sws";
+}
+
+static void ProcessPendingStateRequest(void)
+{
+	if (!pendingSaveState && !pendingLoadState) return;
+
+	bool doSave = pendingSaveState;
+	pendingSaveState = pendingLoadState = false;
+	std::string path = ResolveStatePath();
+
+#ifdef THREADED_65C02
+	// cpuInterrupt forces disk-turbo execution to finish its current frame.
+	// Acquiring mainSem confirms that the CPU no longer owns the machine.
+	// While paused, the main thread already owns the token and the CPU sleeps.
+	bool resumeCPU = false;
+	if (cpuThread && !cpuExited && !pauseMode) {
+		cpuInterrupt = true;
+		if (SDL_SemWait(mainSem) != 0) {
+			cpuInterrupt = false;
+			SpawnMessage("State operation could not pause the CPU safely.");
+			return;
+		}
+		resumeCPU = true;
+	}
+#endif
+
+	SoundPause();
+	bool ok = doSave ? SaveApple2State(path.c_str()) : LoadApple2State(path.c_str());
+	SoundResume();
+	SpawnMessage("*** %s STATE %s ***", doSave ? "SAVE" : "LOAD",
+		ok ? "OK" : "FAILED");
+
+#ifdef THREADED_65C02
+	if (resumeCPU) {
+		cpuInterrupt = false;
+		SDL_SemPost(mainSem);
+		SignalCPUThread();
+	}
+#endif
+}
+
+void RequestSaveApple2State(void)
+{
+	pendingSaveState = true;
+	pendingLoadState = false;
+}
+
+void RequestLoadApple2State(void)
+{
+	pendingLoadState = true;
+	pendingSaveState = false;
+}
+
+void NotifyFloppyImageLoaded(uint8_t driveNum)
+{
+	if (!settings.autoStateSaving || autoStateLoadAttempted || driveNum != 0) {
+		return;
+	}
+
+	std::string path = ResolveStatePath();
+	FILE *probe = fopen(path.c_str(), "rb");
+	if (probe) {
+		fclose(probe);
+		autoStateLoadAttempted = true;
+		RequestLoadApple2State();
+	}
 }
 
 static void ResetApple2State(void)
@@ -627,8 +827,6 @@ static void ResetApple2State(void)
 	mainCPU.cpuFlags |= V65C02_ASSERT_LINE_RESET;
 }
 
-static double cyclesForSample = 0;
-static const double cyclesPerSample = APPLE2_CPU_CLOCK_HZ / SAMPLE_RATE;
 static void AppleTimer(uint16_t cycles)
 {
 	// Handle PHI2 clocked stuff here...
@@ -868,12 +1066,6 @@ int main(int argc, char *argv[])
 	WriteLog("About to initialize audio...\n");
 	SoundInit();
 
-	if (settings.autoStateSaving)
-	{
-		// Load last state from file...
-		if (!LoadApple2State(settings.autoStatePath))
-			WriteLog("Unable to use Apple2 state file \"%s\"!\n", settings.autoStatePath);
-	}
 
 /*
 So, how to run this then?  Right now, we have two separate threads, one for the CPU and one for audio.  The screen refresh is tied to the CPU thread.
@@ -898,6 +1090,31 @@ So we need to decouple the CPU thread from the host video thread, and have the C
 			ReportBadImage(commandLineFloppyImage);
 		}
 	}
+
+	if (settings.autoStateSaving)
+	{
+		// Try the resolved path when a floppy, hard drive, or explicit filename
+		// is available.  Otherwise use the no-media fallback filename.
+		if (floppyDrive[0].ImagePath(0)[0] || HardDriveIsMounted() || settings.autoStatePath[0]) {
+			autoStateLoadAttempted = true;
+			std::string autoStatePath = ResolveStatePath();
+			FILE *probe = fopen(autoStatePath.c_str(), "rb");
+			if (probe) {
+				fclose(probe);
+				if (!LoadApple2State(autoStatePath.c_str()))
+					WriteLog("Unable to use Apple2 state file '%s'!\n", autoStatePath.c_str());
+			}
+		} else {
+			// Retain the no-disk fallback for sessions that explicitly used it.
+			FILE *probe = fopen("SaveState.sws", "rb");
+			if (probe) {
+				fclose(probe);
+				autoStateLoadAttempted = true;
+				LoadApple2State("SaveState.sws");
+			}
+		}
+	}
+
 	if (!hdImageOK)
 	{
 		const char * hdName = (commandLineHDImage ? commandLineHDImage : settings.hd[0]);
@@ -967,8 +1184,10 @@ WriteLog("Main: SDL_DestroyCond(cpuCond);\n");
 	SDL_DestroySemaphore(mainSem);
 
 	// Autosave state here, if requested...
-	if (settings.autoStateSaving)
-		SaveApple2State(settings.autoStatePath);
+	if (settings.autoStateSaving) {
+		std::string autoStatePath = ResolveStatePath();
+		SaveApple2State(autoStatePath.c_str());
+	}
 
 	floppyDrive[0].SaveImage(0);
 	floppyDrive[0].SaveImage(1);
@@ -1502,6 +1721,8 @@ static void FrameCallback(void)
 			keyDown = true;
 		}
 	}
+
+	ProcessPendingStateRequest();
 
 	// Handle power request from the GUI
 	if (powerStateChangeRequested)

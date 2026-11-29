@@ -18,6 +18,7 @@
 //
 
 #include "diskselector.h"
+#include "apple2.h"
 #include <dirent.h>
 #include <algorithm>
 #include <math.h>
@@ -668,6 +669,7 @@ void DiskSelector::MouseDown(int32_t x, int32_t y, uint32_t buttons)
 				SpawnMessage("*** DISK LOAD FAILED ***");
 				return;
 			}
+			NotifyFloppyImageLoaded(driveNumber);
 			SpawnMessage("*** DISK: %s ***", selected.image.c_str());
 		}
 	}

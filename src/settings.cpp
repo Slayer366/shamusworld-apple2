@@ -89,7 +89,7 @@ void LoadSettings(void)
 	strcpy(settings.disksPath, GetValue("disks", "./disks/"));
 	strcpy(settings.hd[0], GetValue("harddrive1", ""));
 	strcpy(settings.hd[1], GetValue("harddrive2", ""));
-	strcpy(settings.autoStatePath, GetValue("autoStateFilename", "./apple2auto.state"));
+	strcpy(settings.autoStatePath, GetValue("autoStateFilename", ""));
 
 	// The slot layout was a proof of concept for the config GUI but it was never
 	// actually set up to do anything and since it was also not exactly user friendly

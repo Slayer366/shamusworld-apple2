@@ -65,6 +65,18 @@ static uint8_t cmd[256];
 static uint32_t bytesToSend;
 static uint8_t * buf;
 static uint32_t bufPtr;
+
+// These are SCSI messages sent in response to certain commands
+static uint8_t readCapacity[8] = { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00 };
+
+// Standard 36-byte SCSI INQUIRY data. Keep the historical vendor/model
+// identity while supplying the fields and padding expected by SCSI-2.
+static uint8_t inquireData[36] = { 0x00, 0x00, 0x02, 0x02, 31, 0x00, 0x00, 0x00, 'S', 'E', 'A', 'G', 'A', 'T', 'E', ' ', '3', '1', '3', '3', '7', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', '0', '0', '0', '1' };
+
+// MODE SENSE(6), error-recovery page (page 1), with no block descriptor.
+static uint8_t modeSenseData[16] = { 0x0F, 0x00, 0x00, 0x00, 0x01, 0x0A, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
+static uint8_t senseData[18] = { 0x70, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0A, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
+
 static uint8_t response;
 static uint8_t senseKey = 0;
 static uint8_t senseASC = 0;
@@ -100,6 +112,7 @@ static uint32_t hdDataOffset = 0;
 static FILE * hdFile = NULL;
 static bool hdWritable = false;
 static char hdImageName[(MAX_PATH * 2) + 2] = { 0 };
+static char hdBackingPath[(MAX_PATH * 2) + 2] = { 0 };
 
 
 static uint32_t ReadLE32(const uint8_t *p)
@@ -262,17 +275,6 @@ static inline void SetNextState(uint8_t state)
 
 static void RunDevice(void)
 {
-	// These are SCSI messages sent in response to certain commands
-	static uint8_t readCapacity[8] = { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00 };
-
-	// Standard 36-byte SCSI INQUIRY data. Keep the historical vendor/model
-	// identity while supplying the fields and padding expected by SCSI-2.
-	static uint8_t inquireData[36] = { 0x00, 0x00, 0x02, 0x02, 31, 0x00, 0x00, 0x00, 'S', 'E', 'A', 'G', 'A', 'T', 'E', ' ', '3', '1', '3', '3', '7', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', '0', '0', '0', '1' };
-
-	// MODE SENSE(6), error-recovery page (page 1), with no block descriptor.
-	static uint8_t modeSenseData[16] = { 0x0F, 0x00, 0x00, 0x00, 0x01, 0x0A, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
-	static uint8_t senseData[18] = { 0x70, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0A, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
-
 	if (RST)
 	{
 		devMode = DVM_BUS_FREE;
@@ -1092,6 +1094,7 @@ bool InstallHardDrive(uint8_t slot, const char *imageOverride, bool suppressConf
 		WriteLog("HD: Could not load hard drive image '%s'.\n", filename);
 		return false;
 	}
+	snprintf(hdBackingPath, sizeof(hdBackingPath), "%s", filename);
 
 	WriteLog("HD: Loaded '%s', %u bytes (%u blocks).\n", filename, hdSize, hdSize / 512);
 
@@ -1132,6 +1135,7 @@ void EjectHardDrive(void)
 	hdSize = 0;
 	hdDataOffset = 0;
 	hdImageName[0] = '\0';
+	hdBackingPath[0] = '\0';
 
 	// Abort any in-flight transfer without uninstalling the SCSI card from
 	// the MMU. The installed card remains available and reports no medium.
@@ -1153,11 +1157,276 @@ void EjectHardDrive(void)
 }
 
 
+struct HardDriveStateRecord
+{
+	uint8_t mounted;
+	uint8_t slot;
+	uint8_t romBank, ramBank, deviceID, dmaSwitch;
+	uint8_t dataBus, dmaMode, bsy, atn, sel, ack, rst, msg, cD, iO, req, devBsy, drq, dack;
+	uint8_t devMode, cmdLength;
+	uint32_t bytesToSend, bufPtr;
+	uint8_t response, senseKey, senseASC, senseASCQ;
+	uint64_t selectWaitClock;
+	uint8_t selectWaitSeen;
+	uint32_t activeLBA;
+	uint8_t activeWrite;
+	uint32_t hdSize, hdDataOffset;
+	uint8_t hdWritable;
+	uint32_t hdSlot;
+	uint8_t bufKind;
+};
+
+bool HardDriveSaveState(FILE *file)
+{
+	const uint8_t tag[4] = { 'H', 'D', 'S', '2' };
+	uint8_t bufKind = 0;
+	const uint8_t *activeBuffer = NULL;
+	uint32_t bufferCapacity = 0;
+	if (buf == scsiSectorBuf) {
+		bufKind = 1;
+		activeBuffer = scsiSectorBuf;
+		bufferCapacity = sizeof(scsiSectorBuf);
+	} else if (buf == readCapacity) {
+		bufKind = 2;
+		activeBuffer = readCapacity;
+		bufferCapacity = sizeof(readCapacity);
+	} else if (buf == inquireData) {
+		bufKind = 3;
+		activeBuffer = inquireData;
+		bufferCapacity = sizeof(inquireData);
+	} else if (buf == modeSenseData) {
+		bufKind = 4;
+		activeBuffer = modeSenseData;
+		bufferCapacity = sizeof(modeSenseData);
+	} else if (buf == senseData) {
+		bufKind = 5;
+		activeBuffer = senseData;
+		bufferCapacity = sizeof(senseData);
+	} else if (buf != NULL) {
+		return false;
+	}
+
+	uint32_t bufferLength = 0;
+	if (bufKind != 0) {
+		if (bufPtr > bufferCapacity || bytesToSend > bufferCapacity - bufPtr) {
+			return false;
+		}
+		bufferLength = activeWrite ? bufPtr : bufPtr + bytesToSend;
+	}
+
+	HardDriveStateRecord state = {};
+	state.mounted = hdFile != NULL;
+	state.slot = hdSlot;
+	state.romBank = romBank; state.ramBank = ramBank; state.deviceID = deviceID; state.dmaSwitch = dmaSwitch;
+	state.dataBus = DATA_BUS; state.dmaMode = DMA_MODE; state.bsy = BSY; state.atn = ATN;
+	state.sel = SEL; state.ack = ACK; state.rst = RST; state.msg = MSG; state.cD = C_D;
+	state.iO = I_O; state.req = REQ; state.devBsy = DEV_BSY; state.drq = DRQ; state.dack = DACK;
+	state.devMode = devMode; state.cmdLength = cmdLength;
+	state.bytesToSend = bytesToSend; state.bufPtr = bufPtr;
+	state.response = response; state.senseKey = senseKey; state.senseASC = senseASC; state.senseASCQ = senseASCQ;
+	state.selectWaitClock = selectWaitClock; state.selectWaitSeen = selectWaitSeen;
+	state.activeLBA = activeLBA; state.activeWrite = activeWrite;
+	state.hdSize = hdSize; state.hdDataOffset = hdDataOffset; state.hdWritable = hdWritable;
+	state.hdSlot = hdSlot; state.bufKind = bufKind;
+
+	uint32_t pathLength = (uint32_t)strlen(hdBackingPath);
+	if (pathLength >= sizeof(hdBackingPath)) return false;
+	if (fwrite(tag, 1, sizeof(tag), file) != sizeof(tag) ||
+		fwrite(&state, 1, sizeof(state), file) != sizeof(state) ||
+		fwrite(&pathLength, 1, sizeof(pathLength), file) != sizeof(pathLength) ||
+		fwrite(hdBackingPath, 1, pathLength, file) != pathLength ||
+		fwrite(&bufferLength, 1, sizeof(bufferLength), file) != sizeof(bufferLength) ||
+		fwrite(staticRAM, 1, sizeof(staticRAM), file) != sizeof(staticRAM) ||
+		fwrite(reg, 1, sizeof(reg), file) != sizeof(reg) ||
+		fwrite(cmd, 1, sizeof(cmd), file) != sizeof(cmd) ||
+		(bufferLength && fwrite(activeBuffer, 1, bufferLength, file) != bufferLength))
+	{
+		return false;
+	}
+	return !ferror(file);
+}
+
+bool HardDriveLoadState(FILE *file)
+{
+	uint8_t tag[4];
+	HardDriveStateRecord state;
+	uint32_t pathLength, bufferLength;
+	char path[(MAX_PATH * 2) + 2] = { 0 };
+	uint8_t loadedRAM[sizeof(staticRAM)], loadedReg[sizeof(reg)], loadedCmd[sizeof(cmd)];
+	uint8_t loadedSector[sizeof(scsiSectorBuf)] = { 0 }, loadedCapacity[sizeof(readCapacity)] = { 0 };
+	uint8_t loadedInquiry[sizeof(inquireData)] = { 0 }, loadedModeSense[sizeof(modeSenseData)] = { 0 };
+	uint8_t loadedSense[sizeof(senseData)] = { 0 };
+
+	if (fread(tag, 1, sizeof(tag), file) != sizeof(tag) || memcmp(tag, "HDS2", 4) != 0 ||
+		fread(&state, 1, sizeof(state), file) != sizeof(state) ||
+		fread(&pathLength, 1, sizeof(pathLength), file) != sizeof(pathLength) ||
+		pathLength >= sizeof(path) || fread(path, 1, pathLength, file) != pathLength ||
+		fread(&bufferLength, 1, sizeof(bufferLength), file) != sizeof(bufferLength) ||
+		fread(loadedRAM, 1, sizeof(loadedRAM), file) != sizeof(loadedRAM) ||
+		fread(loadedReg, 1, sizeof(loadedReg), file) != sizeof(loadedReg) ||
+		fread(loadedCmd, 1, sizeof(loadedCmd), file) != sizeof(loadedCmd))
+	{
+		return false;
+	}
+
+	uint32_t bufferCapacity = 0;
+	uint8_t *loadedBuffer = NULL;
+	switch (state.bufKind) {
+		case 0:
+			break;
+		case 1:
+			bufferCapacity = sizeof(loadedSector);
+			loadedBuffer = loadedSector;
+			break;
+		case 2:
+			bufferCapacity = sizeof(loadedCapacity);
+			loadedBuffer = loadedCapacity;
+			break;
+		case 3:
+			bufferCapacity = sizeof(loadedInquiry);
+			loadedBuffer = loadedInquiry;
+			break;
+		case 4:
+			bufferCapacity = sizeof(loadedModeSense);
+			loadedBuffer = loadedModeSense;
+			break;
+		case 5:
+			bufferCapacity = sizeof(loadedSense);
+			loadedBuffer = loadedSense;
+			break;
+	default:
+		return false;
+	}
+	if ((state.bufKind == 0 && bufferLength != 0) ||
+		(state.bufKind != 0 && (state.bufPtr > bufferCapacity ||
+			state.bytesToSend > bufferCapacity - state.bufPtr ||
+			bufferLength != (state.activeWrite ? state.bufPtr : state.bufPtr + state.bytesToSend))) ||
+		(bufferLength && fread(loadedBuffer, 1, bufferLength, file) != bufferLength))
+	{
+		return false;
+	}
+
+	if ((pathLength && memchr(path, '\0', pathLength) != NULL) ||
+		state.mounted > 1 || state.slot > 7 || state.romBank > 31 || state.ramBank > 7 ||
+		state.deviceID > 7 ||
+		!(state.devMode == DVM_DATA_OUT || state.devMode == DVM_DATA_IN || state.devMode == DVM_COMMAND ||
+		  state.devMode == DVM_STATUS || state.devMode == DVM_MESSAGE_OUT || state.devMode == DVM_MESSAGE_IN ||
+		  state.devMode == DVM_BUS_FREE || state.devMode == DVM_ARBITRATE || state.devMode == DVM_SELECT) ||
+		state.cmdLength > 16 ||
+		state.dmaSwitch > 1 || state.dataBus > 1 || state.dmaMode > 1 || state.bsy > 1 ||
+		state.atn > 1 || state.sel > 1 || state.ack > 1 || state.rst > 1 || state.msg > 1 ||
+		state.cD > 1 || state.iO > 1 || state.req > 1 || state.devBsy > 1 || state.drq > 1 ||
+		state.dack > 1 || state.bufPtr > sizeof(scsiSectorBuf) ||
+		state.bytesToSend > sizeof(scsiSectorBuf) || state.selectWaitSeen > 1 || state.activeWrite > 1 ||
+		state.hdWritable > 1 || state.bufKind > 5 || state.hdSlot > 7 || state.hdSlot != state.slot ||
+		(state.activeWrite && (!state.mounted || state.bufKind != 1 || state.bytesToSend == 0)) ||
+		(!state.mounted && (pathLength != 0 || state.hdSize != 0 || state.hdDataOffset != 0 || state.activeWrite)) ||
+		(state.mounted && (!pathLength || state.hdSize == 0 || (state.hdSize % 512) != 0 ||
+			state.hdDataOffset > 0xFFFFFFFFu - state.hdSize)) ||
+		(state.bufKind == 1 && (state.bufPtr > sizeof(scsiSectorBuf) || state.bytesToSend > sizeof(scsiSectorBuf) - state.bufPtr)) ||
+		(state.bufKind == 2 && (state.bufPtr > sizeof(readCapacity) || state.bytesToSend > sizeof(readCapacity) - state.bufPtr)) ||
+		(state.bufKind == 3 && (state.bufPtr > sizeof(inquireData) || state.bytesToSend > sizeof(inquireData) - state.bufPtr)) ||
+		(state.bufKind == 4 && (state.bufPtr > sizeof(modeSenseData) || state.bytesToSend > sizeof(modeSenseData) - state.bufPtr)) ||
+		(state.bufKind == 5 && (state.bufPtr > sizeof(senseData) || state.bytesToSend > sizeof(senseData) - state.bufPtr)))
+	{
+		return false;
+	}
+
+	// Reopen the image before changing the controller.  The image itself is
+	// external media, not embedded in a snapshot; it must still be available.
+	if (state.mounted) {
+		if (!pathLength || !InstallHardDrive((uint8_t)state.slot, path, false)) {
+			return false;
+		}
+		if (hdSize != state.hdSize || hdDataOffset != state.hdDataOffset) {
+			WriteLog("HD: Save state backing image no longer matches the mounted image.\n");
+			return false;
+		}
+		if (state.activeWrite && !hdWritable) {
+			WriteLog("HD: Cannot resume an in-progress SCSI write because the backing image is read-only.\n");
+			return false;
+		}
+		if (state.activeWrite) {
+			uint64_t transferBytes = (uint64_t)state.bufPtr + state.bytesToSend;
+			uint64_t transferBlocks = (transferBytes + 511) / 512;
+			if (state.activeLBA >= hdSize / 512 || transferBlocks > (hdSize / 512) - state.activeLBA)
+				return false;
+		}
+	} else if (hdFile) {
+		EjectHardDrive();
+	}
+
+	romBank = state.romBank; ramBank = state.ramBank; deviceID = state.deviceID; dmaSwitch = state.dmaSwitch != 0;
+	DATA_BUS = state.dataBus != 0; DMA_MODE = state.dmaMode != 0; BSY = state.bsy != 0; ATN = state.atn != 0;
+	SEL = state.sel != 0; ACK = state.ack != 0; RST = state.rst != 0; MSG = state.msg != 0; C_D = state.cD != 0;
+	I_O = state.iO != 0; REQ = state.req != 0; DEV_BSY = state.devBsy != 0; DRQ = state.drq != 0; DACK = state.dack != 0;
+	devMode = state.devMode; cmdLength = state.cmdLength;
+	bytesToSend = state.bytesToSend; bufPtr = state.bufPtr;
+	response = state.response; senseKey = state.senseKey; senseASC = state.senseASC; senseASCQ = state.senseASCQ;
+	selectWaitClock = state.selectWaitClock; selectWaitSeen = state.selectWaitSeen != 0;
+	activeLBA = state.activeLBA; activeWrite = state.activeWrite != 0;
+	if (state.mounted) hdWritable = hdWritable && (state.hdWritable != 0);
+	hdSlot = (uint8_t)state.hdSlot;
+	memcpy(hdBackingPath, path, pathLength + 1);
+	memcpy(staticRAM, loadedRAM, sizeof(staticRAM)); memcpy(reg, loadedReg, sizeof(reg));
+	memcpy(cmd, loadedCmd, sizeof(cmd));
+	memset(scsiSectorBuf, 0, sizeof(scsiSectorBuf));
+	memset(readCapacity, 0, sizeof(readCapacity));
+	memset(inquireData, 0, sizeof(inquireData));
+	memset(modeSenseData, 0, sizeof(modeSenseData));
+	memset(senseData, 0, sizeof(senseData));
+	if (bufferLength) {
+		switch (state.bufKind) {
+			case 1:
+				memcpy(scsiSectorBuf, loadedSector, bufferLength);
+				break;
+			case 2:
+				memcpy(readCapacity, loadedCapacity, bufferLength);
+				break;
+			case 3:
+				memcpy(inquireData, loadedInquiry, bufferLength);
+				break;
+			case 4:
+				memcpy(modeSenseData, loadedModeSense, bufferLength);
+				break;
+			case 5:
+				memcpy(senseData, loadedSense, bufferLength);
+				break;
+		}
+	}
+	switch (state.bufKind) {
+		case 0:
+			buf = NULL;
+			break;
+		case 1:
+			buf = scsiSectorBuf;
+			break;
+		case 2:
+			buf = readCapacity;
+			break;
+		case 3:
+			buf = inquireData;
+			break;
+		case 4:
+			buf = modeSenseData;
+			break;
+		case 5:
+			buf = senseData;
+			break;
+	}
+	return true;
+}
+
 bool HardDriveIsMounted(void)
 {
 	return hdFile != NULL;
 }
 
+
+const char *HardDriveGetImagePath(void)
+{
+	return (hdFile && hdBackingPath[0]) ? hdBackingPath : NULL;
+}
 
 const char *HardDriveGetImageName(void)
 {

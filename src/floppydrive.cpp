@@ -266,7 +266,7 @@ void FloppyDrive::EndCPUFrame(void)
 	stateMutex.unlock();
 }
 
-FloppyDrive::FloppyDrive(): motorOn(0), activeDrive(0), ioMode(IO_MODE_READ),  ioHappened(false), guiWaiters(0)
+FloppyDrive::FloppyDrive(): motorOn(0), activeDrive(0), ioMode(IO_MODE_READ), ioHappened(false), guiWaiters(0), prngState(1)
 {
 	phase[0] = phase[1] = 0;
 	headPos[0] = headPos[1] = 0;
@@ -880,6 +880,15 @@ bool FloppyDrive::WOZifyImage(uint8_t driveNum, uint8_t volume)
 	return true;
 }
 
+const char * FloppyDrive::ImagePath(uint8_t driveNum)
+{
+	if (driveNum > 1) {
+		WriteLog("FLOPPY: Attempted to get image path for drive #%u!\n", driveNum);
+		return "";
+	}
+	return imageName[driveNum];
+}
+
 const char * FloppyDrive::ImageName(uint8_t driveNum/*= 0*/)
 {
 //	std::lock_guard<std::recursive_mutex> lock(stateMutex);
@@ -1022,75 +1031,108 @@ int FloppyDrive::DriveLightStatus(uint8_t driveNum/*= 0*/)
 	return retval;
 }
 
-void FloppyDrive::SaveState(FILE * file)
+bool FloppyDrive::SaveState(FILE * file)
 {
 //	std::lock_guard<std::recursive_mutex> lock(stateMutex);
 	FloppyGuiLock lock(guiWaiters, stateMutex);
 
-	// Internal state vars
+	// Internal Disk II state.
 	fputc(motorOn, file);
 	fputc(activeDrive, file);
 	fputc(ioMode, file);
 	fputc(dataRegister, file);
 	fputc((ioHappened ? 1 : 0), file);
 
-	// Disk #1
-	if (disk[0] != NULL)
-	{
-		WriteLong(file, diskSize[0]);
-		WriteLong(file, diskType[0]);
-		fputc(phase[0], file);
-		fputc(headPos[0], file);
-		WriteLong(file, currentPos[0]);
-		fputc((imageDirty[0] ? 1 : 0), file);
-		fwrite(disk[0], 1, diskSize[0], file);
-		fwrite(imageName[0], 1, MAX_PATH, file);
-	}
-	else
-		WriteLong(file, 0);
+	fputc(cpuDataBus, file);
+	fputc(slSwitch, file);
+	fputc(rwSwitch, file);
+	fputc(readPulse, file);
+	fputc(pulseClock, file);
+	fputc(sequencerState, file);
+	WriteLong(file, driveOffTimeout);
+	fputc(window, file);
+	WriteLong(file, (uint32_t)trackLength[0]);
+	WriteLong(file, (uint32_t)trackLength[1]);
+	WriteLong(file, (uint32_t)(lastAccessClock >> 32));
+	WriteLong(file, (uint32_t)lastAccessClock);
+	fputc(accessSeen ? 1 : 0, file);
+	fputc(nibPrevValid ? 1 : 0, file);
+	fputc(nibLatchPending ? 1 : 0, file);
+	fputc(nibLatchByte, file);
+	fputc((uint8_t)(nibLatchAge >> 8), file);
+	fputc((uint8_t)nibLatchAge, file);
+	WriteLong(file, prngState);
 
-	// Disk #2
-	if (disk[1] != NULL)
+	// A clean disk can be represented by its backing image and a checksum.
+	// Modified or pathless disks must be embedded so unsaved changes survive.
+	for (uint8_t drive = 0; drive < 2; ++drive)
 	{
-		WriteLong(file, diskSize[1]);
-		WriteLong(file, diskType[1]);
-		fputc(phase[1], file);
-		fputc(headPos[1], file);
-		WriteLong(file, currentPos[1]);
-		fputc((imageDirty[1] ? 1 : 0), file);
-		fwrite(disk[1], 1, diskSize[1], file);
-		fwrite(imageName[1], 1, MAX_PATH, file);
+		if (disk[drive] == NULL) {
+			WriteLong(file, 0);
+			continue;
+		}
+
+		uint8_t storageMode = 1; // 1 = embedded image
+		uint32_t imageCRC = 0;
+		if (!imageDirty[drive] && imageName[drive][0]) {
+			FILE *backing = fopen(imageName[drive], "rb");
+			if (backing) {
+				fclose(backing);
+				storageMode = 2; // 2 = reopen unchanged backing image
+				imageCRC = CRC32(disk[drive], diskSize[drive]);
+			}
+		}
+
+		WriteLong(file, diskSize[drive]);
+		WriteLong(file, diskType[drive]);
+		fputc(phase[drive], file);
+		fputc(headPos[drive], file);
+		WriteLong(file, currentPos[drive]);
+		fputc(imageDirty[drive] ? 1 : 0, file);
+		fputc(storageMode, file);
+		WriteLong(file, imageCRC);
+		fwrite(imageName[drive], 1, MAX_PATH, file);
+		if (storageMode == 1) {
+			fwrite(disk[drive], 1, diskSize[drive], file);
+		}
 	}
-	else
-		WriteLong(file, 0);
+
+	return !ferror(file);
 }
 
-void FloppyDrive::LoadState(FILE * file)
+bool FloppyDrive::LoadState(FILE * file)
 {
 //	std::lock_guard<std::recursive_mutex> lock(stateMutex);
 	FloppyGuiLock lock(guiWaiters, stateMutex);
 
 	if (file == NULL) {
-		return;
+		return false;
 	}
 
-	// Eject current images first. Build the restored state in
-	// temporary buffers so a truncated/corrupt snapshot cannot leave a
-	// partially initialized drive or leak an allocation.
-	EjectImage(0);
-	EjectImage(1);
+	// Build the restored state in temporary buffers first.  Do not eject or
+	// otherwise disturb the currently mounted disks until the complete drive
+	// record has been validated.
+//	EjectImage(0);
+//	EjectImage(1);
 
 	uint8_t loadedMotorOn, loadedActiveDrive, loadedIOMode, loadedDataRegister, loadedIOHappened;
-	uint8_t * loadedDisk[2] = { NULL, NULL };
+	uint8_t loadedCPUDataBus, loadedSLSwitch, loadedRWSwitch, loadedReadPulse, loadedPulseClock, loadedSequencerState;
+	uint8_t loadedWindow, loadedAccessSeen, loadedNibPrevValid, loadedNibLatchPending, loadedNibLatchByte;
+	uint8_t loadedNibAgeHi, loadedNibAgeLo;
+	uint32_t loadedDriveOffTimeout, loadedTrackLength[2], loadedLastAccessHi, loadedLastAccessLo;
+	uint32_t loadedPRNGState;
+	uint8_t *loadedDisk[2] = { NULL, NULL };
 	uint32_t loadedSize[2] = { 0, 0 };
 	uint8_t loadedType[2] = { DT_EMPTY, DT_EMPTY };
 	uint8_t loadedPhase[2] = { 0, 0 };
 	uint8_t loadedHeadPos[2] = { 0, 0 };
 	uint32_t loadedCurrentPos[2] = { 0, 0 };
+	uint8_t loadedStorage[2] = { 0, 0 };
+	uint32_t loadedCRC[2] = { 0, 0 };
 	bool loadedDirty[2] = { false, false };
 	char loadedName[2][MAX_PATH] = { { 0 }, { 0 } };
 
-	auto readByte = [file](uint8_t & value) -> bool {
+	auto readByte = [file](uint8_t &value) -> bool {
 		int byte = fgetc(file);
 		if (byte == EOF) {
 			return false;
@@ -1099,8 +1141,15 @@ void FloppyDrive::LoadState(FILE * file)
 		return true;
 	};
 
+	auto freeStagedDisks = [&]() {
+		free(loadedDisk[0]);
+		free(loadedDisk[1]);
+		loadedDisk[0] = loadedDisk[1] = NULL;
+	};
+
 	auto readDisk = [this, file, &loadedDisk, &loadedSize, &loadedType, &loadedPhase,
-		&loadedHeadPos, &loadedCurrentPos, &loadedDirty, &loadedName, &readByte](uint8_t drive) -> bool {
+		&loadedHeadPos, &loadedCurrentPos, &loadedStorage, &loadedCRC, &loadedDirty,
+		&loadedName, &readByte](uint8_t drive) -> bool {
 		uint32_t size = ReadLong(file);
 		if (size == UINT32_MAX) {
 			return false;
@@ -1112,48 +1161,102 @@ void FloppyDrive::LoadState(FILE * file)
 			return false;
 		}
 
-		uint32_t type;
-		uint8_t dirty;
-		if ((type = ReadLong(file)) == UINT32_MAX || type == DT_EMPTY || type > DT_NYBBLE ||
+		uint32_t type = ReadLong(file);
+		uint8_t dirty, storage;
+		uint32_t crc;
+
+		if (type == UINT32_MAX || type == DT_EMPTY || type > DT_NYBBLE ||
 			!readByte(loadedPhase[drive]) || loadedPhase[drive] > 15 ||
 			!readByte(loadedHeadPos[drive]) || loadedHeadPos[drive] > 140 ||
 			(loadedCurrentPos[drive] = ReadLong(file)) == UINT32_MAX ||
 			loadedCurrentPos[drive] >= 64u * 1024u * 1024u * 8u ||
-			!readByte(dirty) || dirty > 1)
+			!readByte(dirty) || dirty > 1 ||
+			!readByte(storage) || (storage != 1 && storage != 2) ||
+			(crc = ReadLong(file)) == UINT32_MAX ||
+			fread(loadedName[drive], 1, MAX_PATH, file) != MAX_PATH)
 		{
+			return false;
+		}
+
+		loadedName[drive][MAX_PATH - 1] = 0;
+		if (storage == 2 && (dirty || !loadedName[drive][0])) {
 			return false;
 		}
 
 		loadedType[drive] = (uint8_t)type;
 		loadedDirty[drive] = (dirty != 0);
-		loadedDisk[drive] = (uint8_t *)malloc(size);
-		if (loadedDisk[drive] == NULL) {
-			return false;
-		}
-		if (fread(loadedDisk[drive], 1, size, file) != size ||
-			fread(loadedName[drive], 1, MAX_PATH, file) != MAX_PATH)
-		{
-			return false;
-		}
-		loadedName[drive][MAX_PATH - 1] = 0;
+		loadedStorage[drive] = storage;
+		loadedCRC[drive] = crc;
 		loadedSize[drive] = size;
+
+		if (storage == 1) {
+			loadedDisk[drive] = (uint8_t *)malloc(size);
+			if (loadedDisk[drive] == NULL ||
+				fread(loadedDisk[drive], 1, size, file) != size)
+			{
+				return false;
+			}
+		}
 		return true;
 	};
 
 	bool valid = readByte(loadedMotorOn) && readByte(loadedActiveDrive) &&
 		readByte(loadedIOMode) && readByte(loadedDataRegister) && readByte(loadedIOHappened) &&
+		readByte(loadedCPUDataBus) && readByte(loadedSLSwitch) && readByte(loadedRWSwitch) &&
+		readByte(loadedReadPulse) && readByte(loadedPulseClock) && readByte(loadedSequencerState) &&
+		(loadedDriveOffTimeout = ReadLong(file)) != UINT32_MAX &&
+		readByte(loadedWindow) &&
+		(loadedTrackLength[0] = ReadLong(file)) != UINT32_MAX &&
+		(loadedTrackLength[1] = ReadLong(file)) != UINT32_MAX &&
+		(loadedLastAccessHi = ReadLong(file)) != UINT32_MAX &&
+		(loadedLastAccessLo = ReadLong(file)) != UINT32_MAX &&
+		readByte(loadedAccessSeen) && readByte(loadedNibPrevValid) &&
+		readByte(loadedNibLatchPending) && readByte(loadedNibLatchByte) &&
+		readByte(loadedNibAgeHi) && readByte(loadedNibAgeLo) &&
+		(loadedPRNGState = ReadLong(file)) != UINT32_MAX && loadedPRNGState != 0 &&
 		loadedMotorOn <= 1 && loadedActiveDrive <= 1 && loadedIOMode <= IO_MODE_WRITE &&
-		loadedIOHappened <= 1 && readDisk(0) && readDisk(1);
+		loadedIOHappened <= 1 && loadedAccessSeen <= 1 &&
+		loadedNibPrevValid <= 1 && loadedNibLatchPending <= 1 &&
+		loadedTrackLength[0] > 0 && loadedTrackLength[0] <= 64u * 1024u * 1024u * 8u &&
+		loadedTrackLength[1] > 0 && loadedTrackLength[1] <= 64u * 1024u * 1024u * 8u &&
+		readDisk(0) && readDisk(1) &&
+		(loadedSize[0] == 0 || loadedCurrentPos[0] < loadedTrackLength[0]) &&
+		(loadedSize[1] == 0 || loadedCurrentPos[1] < loadedTrackLength[1]);
 
-	if (!valid)
-	{
-		free(loadedDisk[0]);
-		free(loadedDisk[1]);
-		disk[0] = disk[1] = NULL;
-		diskSize[0] = diskSize[1] = 0;
-		diskType[0] = diskType[1] = DT_EMPTY;
+	if (!valid) {
+		freeStagedDisks();
+//		disk[0] = disk[1] = NULL;
+//		diskSize[0] = diskSize[1] = 0;
+//		diskType[0] = diskType[1] = DT_EMPTY;
 		WriteLog("FLOPPY: Rejected truncated or invalid floppy state.\n");
-		return;
+		return false;
+	}
+
+	// Restore external clean images by reusing the already-mounted image when
+	// possible. This is the common auto-load path: the just-inserted image is
+	// already resident, so no second image read is necessary.
+	for (uint8_t drive = 0; drive < 2; ++drive) {
+		if (loadedSize[drive] == 0 || loadedStorage[drive] != 2) {
+			continue;
+		}
+
+		bool alreadyLoaded = disk[drive] != NULL &&
+			strcmp(imageName[drive], loadedName[drive]) == 0 &&
+			diskSize[drive] == loadedSize[drive] &&
+			diskType[drive] == loadedType[drive] &&
+			CRC32(disk[drive], diskSize[drive]) == loadedCRC[drive];
+
+		if (!alreadyLoaded) {
+			if (!LoadImage(loadedName[drive], drive) ||
+				disk[drive] == NULL || diskSize[drive] != loadedSize[drive] ||
+				diskType[drive] != loadedType[drive] ||
+				CRC32(disk[drive], diskSize[drive]) != loadedCRC[drive]) {
+				freeStagedDisks();
+				WriteLog("FLOPPY: Backing image '%s' is missing or no longer matches the saved state.\n",
+					loadedName[drive]);
+				return false;
+			}
+		}
 	}
 
 	motorOn = loadedMotorOn;
@@ -1161,21 +1264,56 @@ void FloppyDrive::LoadState(FILE * file)
 	ioMode = loadedIOMode;
 	dataRegister = loadedDataRegister;
 	ioHappened = (loadedIOHappened != 0);
-	for (uint8_t drive = 0; drive < 2; ++drive)
-	{
-		disk[drive] = loadedDisk[drive];
-		diskSize[drive] = loadedSize[drive];
-		diskType[drive] = loadedType[drive];
+	cpuDataBus = loadedCPUDataBus;
+	slSwitch = loadedSLSwitch;
+	rwSwitch = loadedRWSwitch;
+	readPulse = loadedReadPulse;
+	pulseClock = loadedPulseClock;
+	sequencerState = loadedSequencerState;
+	driveOffTimeout = loadedDriveOffTimeout;
+	window = loadedWindow;
+	trackLength[0] = loadedTrackLength[0];
+	trackLength[1] = loadedTrackLength[1];
+	lastAccessClock = ((uint64_t)loadedLastAccessHi << 32) | loadedLastAccessLo;
+	accessSeen = loadedAccessSeen != 0;
+	nibPrevValid = loadedNibPrevValid != 0;
+	nibLatchPending = loadedNibLatchPending != 0;
+	nibLatchByte = loadedNibLatchByte;
+	nibLatchAge = (uint16_t)(((uint16_t)loadedNibAgeHi << 8) | loadedNibAgeLo);
+	prngState = loadedPRNGState;
+
+	for (uint8_t drive = 0; drive < 2; ++drive) {
+		if (loadedSize[drive] == 0) {
+			free(disk[drive]);
+			disk[drive] = NULL;
+			diskSize[drive] = 0;
+			diskType[drive] = DT_EMPTY;
+			imageName[drive][0] = '\0';
+			imageDirty[drive] = false;
+			phase[drive] = headPos[drive] = 0;
+			currentPos[drive] = 0;
+			continue;
+		}
+
+		if (loadedStorage[drive] == 1) {
+			free(disk[drive]);
+			disk[drive] = loadedDisk[drive];
+			loadedDisk[drive] = NULL;
+			diskSize[drive] = loadedSize[drive];
+			diskType[drive] = loadedType[drive];
+		}
 		phase[drive] = loadedPhase[drive];
 		headPos[drive] = loadedHeadPos[drive];
 		currentPos[drive] = loadedCurrentPos[drive];
 		imageDirty[drive] = loadedDirty[drive];
 		memcpy(imageName[drive], loadedName[drive], MAX_PATH);
-		trackLength[drive] = 51200;
+//		trackLength[drive] = 51200;
 	}
-	nibPrevValid = false;
-	nibLatchPending = false;
-	nibLatchAge = 0;
+//	nibPrevValid = false;
+//	nibLatchPending = false;
+//	nibLatchAge = 0;
+	freeStagedDisks();
+	return true;
 }
 
 uint32_t FloppyDrive::ReadLong(FILE * file)
@@ -1528,7 +1666,7 @@ void FloppyDrive::RunSequencer(uint32_t cyclesToRun)
 {
 //	std::lock_guard<std::recursive_mutex> lock(stateMutex);
 
-	static uint32_t prng = 1;
+//	static uint32_t prng = 1;
 
 	// Sanity checks
 	if (activeDrive > 1 || !DriveHasUsableImage(activeDrive))
@@ -1629,14 +1767,14 @@ void FloppyDrive::RunSequencer(uint32_t cyclesToRun)
 			// or when the track is unformatted.
 			if (diskType[activeDrive] != DT_NYBBLE && (((window & 0x0F) == 0) || (tIdx == 0xFF)))
 			{
-				if (prng & 0x00001)
+				if (prngState & 0x00001)
 				{
-					// This PRNG is called the "Galois configuration".
-					prng ^= 0x24000;
+					// This PRNGState is called the "Galois configuration".
+					prngState ^= 0x24000;
 					readPulse = 1;//2;
 				}
 
-				prng >>= 1;
+				prngState >>= 1;
 			}
 		}
 

@@ -9,6 +9,7 @@
 #define __SOUND_H__
 
 #include <stdint.h>
+#include <stdio.h>
 
 #define SAMPLE_RATE		(48000.0)
 
@@ -24,6 +25,8 @@ void SoundInit(void);
 void SoundDone(void);
 void SoundPause(void);
 void SoundResume(void);
+bool SoundSaveState(FILE *);
+bool SoundLoadState(FILE *);
 void ToggleSpeaker(void);
 void WriteSampleToBuffer(bool discardOutput);
 bool SpeakerIsActive(void);

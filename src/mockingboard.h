@@ -31,8 +31,9 @@ void MBReset(void);
 //uint8_t MBRead(int chipNum, uint8_t reg);
 void MBRun(uint16_t cycles);
 bool MBIsActive(void);
-void MBSaveState(FILE *);
-void MBLoadState(FILE *);
+bool MBSaveState(FILE *);
+bool MBLoadState(FILE *);
+void MBRecomputeIRQ(void);
 //void InstallMockingboard(uint8_t slot);
 
 void MBGetSamples(int32_t * left, int32_t * right);

@@ -1072,6 +1072,26 @@ void WritePaddleStrobe(uint16_t, uint8_t)
 	paddleStrobeCycle = mainCPU.clock;
 }
 
+bool MMUSaveState(FILE *file)
+{
+	const uint8_t tag[4] = { 'M', 'M', 'U', '1' };
+	return fwrite(tag, 1, sizeof(tag), file) == sizeof(tag) &&
+		fwrite(&paddleStrobeCycle, 1, sizeof(paddleStrobeCycle), file) == sizeof(paddleStrobeCycle);
+}
+
+bool MMULoadState(FILE *file)
+{
+	uint8_t tag[4];
+	uint64_t loadedCycle;
+	if (fread(tag, 1, sizeof(tag), file) != sizeof(tag) || memcmp(tag, "MMU1", 4) != 0 ||
+		fread(&loadedCycle, 1, sizeof(loadedCycle), file) != sizeof(loadedCycle))
+	{
+		return false;
+	}
+	paddleStrobeCycle = loadedCycle;
+	return true;
+}
+
 uint8_t ReadPaddle0(uint16_t address)
 {
 	int paddleValue = GameControllerGetPaddleValue(address & 0x03);

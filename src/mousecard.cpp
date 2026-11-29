@@ -789,29 +789,30 @@ bool MouseCardIRQActive(void)
 	return irqActive;
 }
 
-void MouseCardSaveState(FILE * file)
+bool MouseCardSaveState(FILE * file)
 {
 	fwrite(stateTag, 1, sizeof(stateTag), file);
 	fwrite(cards, 1, sizeof(cards), file);
+	return !ferror(file);
 }
 
-void MouseCardLoadState(FILE * file)
+bool MouseCardLoadState(FILE * file)
 {
 	char tag[sizeof(stateTag)];
 
-	// States saved before the Mouse Card existed simply end here
+	// The versioned state file must contain a complete Mouse Card record.
 	if (fread(tag, 1, sizeof(tag), file) != sizeof(tag) || memcmp(tag, stateTag, sizeof(tag)) != 0)
 	{
-		MouseCardReset();
-		return;
+//		MouseCardReset();
+		return false;
 	}
 
 	CardState loaded[8];
 
 	if (fread(loaded, 1, sizeof(loaded), file) != sizeof(loaded))
 	{
-		MouseCardReset();
-		return;
+//		MouseCardReset();
+		return false;
 	}
 
 	// What's installed is up to the configuration, not the state file
@@ -827,6 +828,8 @@ void MouseCardLoadState(FILE * file)
 
 	irqActive = false;
 	RecomputeActive();
+	UpdateIRQLine();
+	return true;
 }
 
 void MouseCardHostMove(int x, int y, int maxX, int maxY)

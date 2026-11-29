@@ -41,13 +41,14 @@ class FloppyDrive
 		void CreateBlankImage(uint8_t driveNum = 0);
 		void SwapImages(void);
 		const char * ImageName(uint8_t driveNum = 0);
+		const char * ImagePath(uint8_t driveNum = 0);
 		void EjectImage(uint8_t driveNum = 0);
 		bool IsEmpty(uint8_t driveNum = 0);
 		bool IsWriteProtected(uint8_t driveNum = 0);
 		void SetWriteProtect(bool, uint8_t driveNum = 0);
 		int DriveLightStatus(uint8_t driveNum = 0);
-		void SaveState(FILE *);
-		void LoadState(FILE *);
+		bool SaveState(FILE *);
+		bool LoadState(FILE *);
 
 	private:
 		uint32_t ReadLong(FILE *);
@@ -140,6 +141,7 @@ class FloppyDrive
 		bool nibLatchPending;
 		uint8_t nibLatchByte;
 		uint16_t nibLatchAge;	// In sequencer clocks (2 per CPU cycle)
+		uint32_t prngState;		// Disk II random pulse generator state
 };
 
 // Exported functions/variables
