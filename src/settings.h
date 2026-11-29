@@ -24,6 +24,7 @@ struct Settings
 {
 	bool useJoystick;
 	bool twoJoysticks;
+	bool forceDPad;				// Use D-pad for movement even if a thumbstick or joystick is present/detected
 	int32_t joyport;			// Joystick port
 	bool hardwareTypeNTSC;		// Set to false for PAL
 	bool fullscreen;

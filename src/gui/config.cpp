@@ -58,16 +58,18 @@ static bool refresh = false;
 static bool hardDriveHovered = false;
 static bool hardDriveEjectHovered = false;
 
-static const char cb1Text[] = "Automatically save state on exit";
 //static const char cb2Text[] = "Enable hard drive";
-static const char cb2Text[] = "Enable two-player controller support";
-static const char cb3Text[] = "Run Apple2 in full screen mode";
 //static const char cb4Text[] = "Automatically switch to Apple ][ mode for games that require it";
-static const char cb5Text[] = "Enable Mockingboard support";
-static const char cb6Text[] = "Enable Mouse Card support";
-static const char restartNote[] = "NOTE: Some settings require an emulator restart.";
 //static const char cbnText[] = "Don't check this box";
 //static const char le1Text[] = "HD1 location:";
+static const char cbAutoSaveText[]     = "Automatically save state on exit";
+static const char cb2ControllersText[] = "Enable two-player controller support";
+static const char cbDpadText[]         = "Use D-Pad instead of joystick or thumbstick";
+static const char cbFullscreenText[]   = "Run Apple2 in full screen mode";
+static const char cardNote[]           = "Only Mockingboard or Mouse Card can be enabled";
+static const char cbMockingboardText[] = "Enable Mockingboard support";
+static const char cbMouseCardText[]    = "Enable Mouse Card support";
+static const char restartNote[]        = "NOTE: Some settings require an emulator restart.";
 
 static const char cbChecked[(9 * 11) + 1] =
 	"       @@"
@@ -229,17 +231,18 @@ void Config::Init(SDL_Renderer * renderer)
 */
 	SDL_SetRenderTarget(renderer, NULL);
 
-	objList.push_back(new CheckBox(1, 1, &settings.autoStateSaving, cb1Text));
 //	objList.push_back(new CheckBox(1, 2, &cb2Checked, cb2Text));
-	objList.push_back(new CheckBox(1, 2, &settings.twoJoysticks, cb2Text));
-	objList.push_back(new CheckBox(1, 3, &settings.fullscreen, cb3Text));
 //	objList.push_back(new CheckBox(1, 4, &cb4Checked, cb4Text));
-	objList.push_back(new CheckBox(1, 5, &settings.mockingboardEnabled, cb5Text));
-	objList.push_back(new CheckBox(1, 6, &settings.mouseCardEnabled, cb6Text));
-
 //	objList.push_back(new CheckBox(1, 27, &cbnChecked, cbnText));
-
 //	objList.push_back(new LineEdit(1, 6, le1, 48, le1Text));
+	objList.push_back(new CheckBox(1, 1, &settings.autoStateSaving, cbAutoSaveText));
+	objList.push_back(new CheckBox(1, 2, &settings.twoJoysticks, cb2ControllersText));
+	objList.push_back(new CheckBox(1, 3, &settings.forceDPad, cbDpadText));
+	objList.push_back(new CheckBox(1, 4, &settings.fullscreen, cbFullscreenText));
+	objList.push_back(new CheckBox(1, 8, &settings.mockingboardEnabled, cbMockingboardText));
+	objList.push_back(new CheckBox(1, 9, &settings.mouseCardEnabled, cbMouseCardText));
+
+
 /*
 	objList.push_back(new Draggable(1 * FONT_WIDTH, 8 * FONT_HEIGHT, 96, FONT_HEIGHT, &settings.cardSlot[0], cardTex[0]));
 	objList.push_back(new Draggable(1 * FONT_WIDTH, 9 * FONT_HEIGHT, 96, FONT_HEIGHT, &settings.cardSlot[1], cardTex[0]));
@@ -596,10 +599,15 @@ void Config::DrawElements(SDL_Renderer * renderer)
 	SDL_Rect cbRect = { 108, FONT_HEIGHT * 7, 134, 110 };
 	SDL_RenderCopy(renderer, cardBay, NULL, &cbRect);
 */
+
+	// Display note that the Mockingboard and Mouse Card cannot be enabled at the same time.
+	const int cardNoteColumn = (C_WIDTH / FONT_WIDTH - (int)strlen(cardNote)) / 2;
+	GUI::DrawStringColor(renderer, cardNoteColumn, 6, cardNote, 0x10, 0xFF, 0xFF);
+
 	// Display note that some settings may require restarting the emulator.
-	const int noteColumn = (C_WIDTH / FONT_WIDTH - (int)strlen(restartNote)) / 2;
-//	GUI::DrawString(renderer, noteColumn, 5, restartNote);
-	GUI::DrawStringColor(renderer, noteColumn, 8, restartNote, 0x10, 0xFF, 0xFF);
+	const int restartNoteColumn = (C_WIDTH / FONT_WIDTH - (int)strlen(restartNote)) / 2;
+//	GUI::DrawString(renderer, restartNoteColumn, 5, restartNote);
+	GUI::DrawStringColor(renderer, restartNoteColumn, 11, restartNote, 0x10, 0xFF, 0xFF);
 
 	std::vector<void *>::iterator i;
 

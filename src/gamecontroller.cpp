@@ -211,7 +211,7 @@ static void FindControllers(void)
 
 static void UpdateControllerPaddles(SDL_GameController *handle, bool hasLeftStick, int firstPaddle)
 {
-	if (hasLeftStick)
+	if (hasLeftStick && !settings.forceDPad)
 	{
 		SDL_AtomicSet(&paddleValues[firstPaddle], AxisToPaddle(SDL_GameControllerGetAxis(handle, SDL_CONTROLLER_AXIS_LEFTX)));
 		SDL_AtomicSet(&paddleValues[firstPaddle + 1], AxisToPaddle(SDL_GameControllerGetAxis(handle, SDL_CONTROLLER_AXIS_LEFTY)));
