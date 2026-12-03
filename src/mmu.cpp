@@ -469,8 +469,9 @@ void WriteMemory(uint16_t address, uint8_t byte)
 	// We can write protect memory this way, but it adds a branch to the mix.
 	// :-/ (this can be avoided by setting up another bank of memory which we
 	//  ignore... hmm...)
-	if ((*addrPtrWrite[address]) == 0)
+	if ((*addrPtrWrite[address]) == 0) {
 		return;
+	}
 
 	(*addrPtrWrite[address])[addrOffset[address]] = byte;
 }
@@ -586,8 +587,9 @@ void SlotW(uint16_t address, uint8_t byte)
 //
 uint8_t Slot2KR(uint16_t address)
 {
-	if (intCXROM || intC8ROM)
+	if (intCXROM || intC8ROM) {
 		return rom[address];
+	}
 
 	return (*(slotHandler2KR[enabledSlot]))(address & 0x7FF);
 }
@@ -1039,13 +1041,13 @@ uint8_t ReadCassetteIn(uint16_t)
 uint8_t ReadButton0(uint16_t)
 {
 //	return (uint8_t)openAppleDown << 7;
-	return (uint8_t)(openAppleDown || GameControllerGetButton(0)) << 7;
+	return (uint8_t)(openAppleDown || Apple2OSKButtonIsDown(0) || GameControllerGetButton(0)) << 7;
 }
 
 uint8_t ReadButton1(uint16_t)
 {
 //	return (uint8_t)closedAppleDown << 7;
-	return (uint8_t)(closedAppleDown || GameControllerGetButton(1)) << 7;
+	return (uint8_t)(closedAppleDown || Apple2OSKButtonIsDown(1) || GameControllerGetButton(1)) << 7;
 }
 
 // The way the paddles work is that a strobe is written (or read) to $C070,

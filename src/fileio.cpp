@@ -142,8 +142,9 @@ uint8_t * InitWOZ(uint32_t * pSize/*= NULL*/)
 
 	// META header (how to handle? prolly with a separate pointer)
 
-	if (pSize)
+	if (pSize) {
 		*pSize = size;
+	}
 
 	return data;
 }
@@ -207,13 +208,18 @@ uint8_t * UpconvertWOZ1ToWOZ2(uint8_t * woz1Data, uint32_t woz1Size, uint32_t * 
 uint8_t CheckWOZType(const uint8_t * wozData, uint32_t wozSize)
 {
 	// Basic sanity checking
-	if ((wozData == NULL) || (wozSize < 8))
+	if ((wozData == NULL) || (wozSize < 8)) {
 		return 0;
+	}
 
 	if (memcmp(wozData, woz1Header, 8) == 0)
+	{
 		return 1;
+	}
 	else if (memcmp(wozData, woz2Header, 8) == 0)
+	{
 		return 2;
+	}
 
 	return 0;
 }
@@ -267,26 +273,31 @@ bool CheckWOZIntegrity(const uint8_t * wozData, uint32_t wozSize)
 	if (memcmp(wozData, woz1Header, 8) == 0)
 	{
 		uint32_t trackBytes = trksSize;
-		if ((trackBytes % sizeof(WOZ1Track)) != 0 || trackBytes > wozSize - 256)
+		if ((trackBytes % sizeof(WOZ1Track)) != 0 || trackBytes > wozSize - 256) {
 			return false;
+		}
 		uint32_t trackCount = trackBytes / sizeof(WOZ1Track);
-		if (trackCount > 160)
+		if (trackCount > 160) {
 			return false;
+		}
 
 		for (uint32_t i = 0; i < 160; ++i)
 		{
-			if (tmap[i] == 0xFF)
+			if (tmap[i] == 0xFF) {
 				continue;
-			if (tmap[i] >= trackCount)
+			}
+			if (tmap[i] >= trackCount) {
 				return false;
+			}
 			const uint8_t * track = wozData + 256 + ((uint32_t)tmap[i] * sizeof(WOZ1Track));
 			uint16_t byteCount, bitCount;
 			memcpy(&byteCount, track + 6646, 2);
 			memcpy(&bitCount, track + 6648, 2);
 			byteCount = Uint16LE(byteCount);
 			bitCount = Uint16LE(bitCount);
-			if (byteCount == 0 || byteCount > 6646 || bitCount == 0 || bitCount > (uint32_t)byteCount * 8)
+			if (byteCount == 0 || byteCount > 6646 || bitCount == 0 || bitCount > (uint32_t)byteCount * 8) {
 				return false;
+			}
 		}
 	}
 	else if (memcmp(wozData, woz2Header, 8) == 0)

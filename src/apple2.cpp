@@ -64,6 +64,7 @@
 #include "gui/gui.h"
 #include "custmouse.h"
 #include "gamecontroller.h"
+#include "osk.h"
 
 // Debug and misc. defines
 
@@ -93,6 +94,16 @@ uint8_t lastKeyPressed = 0;
 bool keyDown = false;
 bool openAppleDown = false;
 bool closedAppleDown = false;
+
+// For OSK-driven Apple/button presses.
+enum { OSK_BTN_HOLD_FRAMES = 6, OSK_BTN_GAP_FRAMES = 3 };
+static struct {
+	int holdFrames;     // frames left with the button held down
+	int gapFrames;      // frames left in the forced-release gap
+	bool queued;        // another press arrived while held / in the gap
+} oskButton[2] = {};
+static SDL_atomic_t oskButtonDown[2];
+
 bool store80Mode = false;
 bool vbl = false;
 bool intCXROM = false;
@@ -712,6 +723,9 @@ static bool LoadApple2State(const char * filename)
 	keyDelay = 0;
 	openAppleDown = false;
 	closedAppleDown = false;
+	memset(oskButton, 0, sizeof(oskButton));
+	SDL_AtomicSet(&oskButtonDown[0], 0);
+	SDL_AtomicSet(&oskButtonDown[1], 0);
 	return true;
 }
 
@@ -806,6 +820,9 @@ static void ResetApple2State(void)
 	keyDown = false;
 	openAppleDown = false;
 	closedAppleDown = false;
+	memset(oskButton, 0, sizeof(oskButton));
+	SDL_AtomicSet(&oskButtonDown[0], 0);
+	SDL_AtomicSet(&oskButtonDown[1], 0);
 	store80Mode = false;
 	vbl = false;
 	intCXROM = false;
@@ -1280,6 +1297,7 @@ while (pc < 0xA3FF)
 #endif
 
 	SaveSettings();
+	OSK_Cleanup();
 	SoundDone();
 	GameControllerDone();
 	VideoDone();
@@ -1341,6 +1359,64 @@ uint8_t apple2e_keycode[4][56] = {
 };
 
 static bool capsLockOn = true;
+
+/* CapsLock track & toggle for OSK */
+bool Apple2CapsLockIsOn(void) {
+	return capsLockOn;
+}
+void Apple2ToggleCapsLock(void) {
+	capsLockOn = !capsLockOn;
+	SpawnMessage("Caps Lock: %s", capsLockOn ? "ON" : "OFF");
+}
+
+// Called by the OSK (Apple II button 0 = Open Apple, 1 = Closed Apple)
+void Apple2OSKPressButton(int button)
+{
+	if ((button < 0) || (button > 1)) {
+		return;
+	}
+
+	if ((oskButton[button].holdFrames > 0) || (oskButton[button].gapFrames > 0))
+	{
+		oskButton[button].queued = true;
+		return;
+	}
+
+	oskButton[button].holdFrames = OSK_BTN_HOLD_FRAMES;
+	SDL_AtomicSet(&oskButtonDown[button], 1);
+}
+
+// Used by the MMU's button reads
+bool Apple2OSKButtonIsDown(int button)
+{
+	return (button >= 0) && (button <= 1) && (SDL_AtomicGet(&oskButtonDown[button]) != 0);
+}
+
+// Advance the OSK button state machines once per emulated frame
+static void OSKButtonsTick(void)
+{
+	for (int b = 0; b < 2; b++)
+	{
+		if (oskButton[b].holdFrames > 0)
+		{
+			if (--oskButton[b].holdFrames == 0)
+			{
+				SDL_AtomicSet(&oskButtonDown[b], 0);
+				oskButton[b].gapFrames = OSK_BTN_GAP_FRAMES;
+			}
+		}
+		else if (oskButton[b].gapFrames > 0)
+		{
+			if (--oskButton[b].gapFrames == 0 && oskButton[b].queued)
+			{
+				oskButton[b].queued = false;
+				oskButton[b].holdFrames = OSK_BTN_HOLD_FRAMES;
+				SDL_AtomicSet(&oskButtonDown[b], 1);
+			}
+		}
+	}
+}
+
 static uint32_t frameCount = 0;
 static void FrameCallback(void)
 {
@@ -1364,6 +1440,10 @@ static void FrameCallback(void)
 	while (SDL_PollEvent(&event))
 	{
 		GameControllerHandleEvent(event);
+
+		if (OSK_HandleEvent(&event)) {
+			continue;
+		}
 
 		switch (event.type)
 		{
@@ -1539,8 +1619,9 @@ static void FrameCallback(void)
 					keysHeldScancode[1] = keysHeldScancode[0];
 					keysHeldAppleCode[1] = keysHeldAppleCode[0];
 
-					if (keyDownCount > 2)
+					if (keyDownCount > 2) {
 						keyDownCount = 2;
+					}
 				}
 
 				keysHeld[0] = event.key.keysym.sym;
@@ -1585,8 +1666,9 @@ static void FrameCallback(void)
 				VolumeDown();
 				char volStr[19] = "[****************]";
 
-				for(int i=GetVolume(); i<16; i++)
+				for(int i=GetVolume(); i<16; i++) {
 					volStr[1 + i] = '-';
+				}
 
 				SpawnMessage("Volume: %s", volStr);
 			}
@@ -1595,8 +1677,9 @@ static void FrameCallback(void)
 				VolumeUp();
 				char volStr[19] = "[****************]";
 
-				for(int i=GetVolume(); i<16; i++)
+				for(int i=GetVolume(); i<16; i++) {
 					volStr[1 + i] = '-';
+				}
 
 				SpawnMessage("Volume: %s", volStr);
 			}
@@ -1835,11 +1918,14 @@ static void FrameCallback(void)
 	RenderDiskActivity(sdlRenderer);
 	RenderHardDriveActivity(sdlRenderer);
 	GUI::Render(sdlRenderer);
+	OSK_Draw(sdlRenderer);
 	// While the Apple software has the mouse on, it draws its own pointer
 	if ((hideMouseTimeout > 0) && !(MouseCardIsActive() && !GUIHasMouse())) {
 		custMouse.draw(sdlRenderer);
 	}
 	SDL_RenderPresent(sdlRenderer);
+	OSK_EndFrame();
+	OSKButtonsTick();
 //	SetCallbackTime(FrameCallback, 16666.66666667);
 	SetCallbackTime(FrameCallback, 16688.154500083);
 

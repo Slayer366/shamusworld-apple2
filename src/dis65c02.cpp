@@ -79,8 +79,9 @@ static void DisplayBytes(V65C02REGS * regs, char * outbuf, uint16_t src, uint32_
 	uint8_t cnt = 0;
 
 	// That should fix the $FFFF bug...
-	if (src > dst)
+	if (src > dst) {
 		dst += 0x10000;
+	}
 
 	for(uint32_t i=src; i<dst; i++)
 	{

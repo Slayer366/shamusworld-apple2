@@ -150,4 +150,3 @@ extern FloppyDrive floppyDrive[];
 extern char sequence[];
 
 #endif	// __FLOPPY_H__
-

@@ -674,7 +674,9 @@ bool FloppyDrive::DetectImageType(const char * filename, uint8_t driveNum, bool 
 		WriteLog("FLOPPY: Found extension [%s]...\n", ext);
 
 		if (strcasecmp(ext, ".po") == 0)
+		{
 			diskType[driveNum] = DT_PRODOS;
+		}
 		else if ((strcasecmp(ext, ".do") == 0) || (strcasecmp(ext, ".dsk") == 0))
 		{
 			// We assume this, but check for a PRODOS fingerprint.  Trust, but
@@ -745,10 +747,11 @@ void FloppyDrive::WriteBits(uint8_t * dest, const uint8_t * src, uint16_t bits, 
 
 		// Set the bit to one if there's a corresponding one in the source
 		// data, otherwise set it to zero
-		if (src[i / 8] & bitMask[i % 8])
+		if (src[i / 8] & bitMask[i % 8]) {
 			dest[*dstPtr / 8] |= dstMask;
-		else
+		} else {
 			dest[*dstPtr / 8] &= ~dstMask;
+		}
 
 		(*dstPtr)++;
 	}
@@ -817,8 +820,9 @@ bool FloppyDrive::WOZifyImage(uint8_t driveNum, uint8_t volume)
 			WriteBits(img, addressHeader, 14 * 8, &dstBitPtr);
 
 			// Write 5 self-sync bytes for actual sector header
-			for(int i=0; i<5; i++)
+			for(int i=0; i<5; i++) {
 				WriteBits(img, ff10, 10, &dstBitPtr);
+			}
 
 			// Write sector header (D5 AA AD)
 			WriteBits(img, sectorHeader, 3 * 8, &dstBitPtr);
@@ -853,20 +857,23 @@ bool FloppyDrive::WOZifyImage(uint8_t driveNum, uint8_t volume)
 			// 343rd byte which is used as a checksum.
 			tmpNib[342] = 0x00;
 
-			for(uint16_t i=342; i>0; i--)
+			for(uint16_t i=342; i>0; i--) {
 				tmpNib[i] = tmpNib[i] ^ tmpNib[i - 1];
+			}
 
 			// Using a lookup table, convert the 6-bit bytes into disk bytes.
-			for(uint16_t i=0; i<343; i++)
+			for(uint16_t i=0; i<343; i++) {
 				tmpNib[i] = diskbyte[tmpNib[i] >> 2];
+			}
 
 			WriteBits(img, tmpNib, 343 * 8, &dstBitPtr);
 
 			// Done with the nybblization, now add the epilogue...
 			WriteBits(img, footer, 3 * 8, &dstBitPtr);
 
-			for(int i=0; i<27; i++)
+			for(int i=0; i<27; i++) {
 				WriteBits(img, ff10, 10, &dstBitPtr);
+			}
 		}
 
 		// Set the proper bit/byte lengths in the WOZ for this track
@@ -907,20 +914,23 @@ const char * FloppyDrive::ImageName(uint8_t driveNum/*= 0*/)
 	const char * startOfExt = strrchr(imageName[driveNum], '.');
 
 	// If there isn't a path, assume we're starting at the beginning
-	if (startOfFile == NULL)
+	if (startOfFile == NULL) {
 		startOfFile = &imageName[driveNum][0];
-	else
+	} else {
 		startOfFile++;
+	}
 
 	// If there isn't an extension, assume it's at the terminating NULL
-	if (startOfExt == NULL)
+	if (startOfExt == NULL) {
 		startOfExt = &imageName[driveNum][0] + strlen(imageName[driveNum]);
+	}
 
 	// Now copy the filename (may copy nothing!)
 	int j = 0;
 
-	for(const char * i=startOfFile; i<startOfExt; i++)
+	for(const char * i=startOfFile; i<startOfExt; i++) {
 		nameBuf[j++] = *i;
+	}
 
 	nameBuf[j] = 0;
 

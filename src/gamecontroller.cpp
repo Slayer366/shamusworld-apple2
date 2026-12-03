@@ -4,6 +4,7 @@
 
 #include "log.h"
 #include "settings.h"
+#include "osk.h"
 
 struct ControllerState
 {
@@ -379,10 +380,37 @@ void GameControllerHandleEvent(const SDL_Event &event)
 	}
 }
 
+bool GameControllerIsEnabled(void)
+{
+	return controllerEnabled;
+}
+
+bool GameControllerHasAttachedController(void)
+{
+	if (!controllerEnabled) {
+		return false;
+	}
+
+	for (int i = 0; i < 2; i++)
+	{
+		if (controllers[i].handle != NULL && SDL_GameControllerGetAttached(controllers[i].handle)) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
 int GameControllerGetPaddleValue(int paddle)
 {
 	if (paddle < 0 || paddle >= 4 || !SDL_AtomicGet(&controllerConnected)) {
 		return -1;
+	}
+
+	// Keep the emulated paddle at its calibrated center while the OSK is open.
+	// Returning -1 here makes ReadPaddle0 report an always-active paddle.
+	if (OSK_IsVisible()) {
+		return 128;
 	}
 
 	return SDL_AtomicGet(&paddleValues[paddle]);
@@ -390,7 +418,7 @@ int GameControllerGetPaddleValue(int paddle)
 
 bool GameControllerGetButton(int button)
 {
-	if (button < 0 || button >= 2 || !SDL_AtomicGet(&controllerConnected)) {
+	if (OSK_IsVisible() || button < 0 || button >= 2 || !SDL_AtomicGet(&controllerConnected)) {
 		return false;
 	}
 

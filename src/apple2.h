@@ -12,6 +12,11 @@ enum { APPLE_TYPE_II, APPLE_TYPE_IIE, APPLE_TYPE_IIC };
 void SetPowerState(void);
 void RequestSaveApple2State(void);
 void RequestLoadApple2State(void);
+
+// CapsLock track & toggle for OSK
+bool Apple2CapsLockIsOn(void);
+void Apple2ToggleCapsLock(void);
+
 void NotifyFloppyImageLoaded(uint8_t driveNum);
 bool LoadImg(char * filename, uint8_t * ram, int size);
 
@@ -26,6 +31,8 @@ extern bool keyDown;
 extern bool IsHostKeyHeld(void);
 extern bool openAppleDown;
 extern bool closedAppleDown;
+void Apple2OSKPressButton(int button);	// 0 = Open Apple, 1 = Closed Apple
+bool Apple2OSKButtonIsDown(int button);
 extern bool store80Mode;
 extern bool vbl;
 extern bool intCXROM;
