@@ -727,9 +727,13 @@ bool FloppyDrive::DetectImageType(const char * filename, uint8_t driveNum, bool 
 		}
 	}
 
-	WriteLog("FLOPPY: Detected image type %s...\n", (diskType[driveNum] == DT_DOS33 ?
-		"DOS 3.3" : (diskType[driveNum] == DT_DOS33_HDR ?
-		"DOS 3.3 (headered)" : (diskType[driveNum] == DT_PRODOS ? "ProDOS" : (diskType[driveNum] == DT_NYBBLE ? "NIB/NB2" : (diskType[driveNum] == DT_WOZ ? "WOZ" : "unknown"))))));
+	WriteLog("FLOPPY: Detected image type %s...\n",
+				(diskType[driveNum] == DT_DOS33 ? "DOS 3.3" :
+				(diskType[driveNum] == DT_DOS33_HDR ? "DOS 3.3 (headered)" :
+				(diskType[driveNum] == DT_PRODOS ? "ProDOS" :
+				(diskType[driveNum] == DT_NYBBLE ? "NIB/NB2" :
+				(diskType[driveNum] == DT_WOZ ? (wozType == 1 ? "WOZ1" : "WOZ2") :
+				"unknown"))))));
 	return diskType[driveNum] != DFT_UNKNOWN && diskType[driveNum] != DT_EMPTY;
 }
 
