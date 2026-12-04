@@ -414,7 +414,7 @@ static void RunDevice(void)
 
 				if (bytesToSend == 0)
 				{
-					WriteLog("HD: DATA IN complete (%u bytes).\n", bufPtr);
+					//WriteLog("HD: DATA IN complete (%u bytes).\n", bufPtr);
 					REQ = false;
 					SetNextState(DVM_STATUS);
 					buf = NULL;
