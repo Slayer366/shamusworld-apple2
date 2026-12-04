@@ -484,6 +484,39 @@ static void RunDevice(void)
 					SetNextState(DVM_STATUS);
 				}
 			}
+			// Handle "Write" (6) command
+			else if (cmd[0] == 0x0A)
+			{
+				//WriteLog("HD: Received command WRITE(6) [%02X %02X %02X %02X %02X %02X]\n", cmd[0], cmd[1], cmd[2], cmd[3], cmd[4], cmd[5]);
+				uint32_t blocks = cmd[4] ? cmd[4] : 256;
+				uint32_t lba = ((cmd[1] & 0x1F) << 16) | (cmd[2] << 8) | cmd[3];
+				if ((cmd[1] & 0xE0) != 0) {
+					SetCheckCondition(0x05, 0x25); // Logical unit not supported
+					SetNextState(DVM_STATUS);
+				}
+				else if (!hdFile) {
+					SetCheckCondition(0x02, 0x3A); // Medium not present
+					SetNextState(DVM_STATUS);
+				}
+				else if (!hdWritable) {
+					SetCheckCondition(0x07, 0x27); // DATA PROTECT: write protected
+					SetNextState(DVM_STATUS);
+				}
+				else if (lba > hdSize / 512 || blocks > (hdSize / 512) - lba) {
+					SetCheckCondition(0x05, 0x21); // LOGICAL BLOCK ADDRESS OUT OF RANGE
+					SetNextState(DVM_STATUS);
+				}
+				else
+				{
+					WriteLog("HD: WRITE(6) LBA %u, %u blocks (%u bytes).\n", lba, blocks, blocks * 512);
+					activeLBA = lba;
+					activeWrite = true;
+					buf = scsiSectorBuf;
+					bufPtr = 0;
+					bytesToSend = blocks * 512;
+					SetNextState(DVM_DATA_OUT);
+				}
+			}
 			// Handle "Inquire" command
 			else if (cmd[0] == 0x12)
 			{
