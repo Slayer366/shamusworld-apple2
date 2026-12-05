@@ -196,6 +196,9 @@ void DiskSelector::FindDisks(const char * path)
 
 	while ((ent = readdir(dir)) != NULL)
 	{
+		if (strcmp(ent->d_name, ".swunzipped") == 0) {
+			continue;
+		}
 		char buf[0x10000];
 		sprintf(buf, "%s/%s", path, ent->d_name);
 
@@ -412,6 +415,9 @@ void DiskSelector::FindHardDisks(const char * path)
 
 	while ((ent = readdir(dir)) != NULL)
 	{
+		if (strcmp(ent->d_name, ".swunzipped") == 0) {
+			continue;
+		}
 		char buf[0x10000];
 		sprintf(buf, "%s/%s", path, ent->d_name);
 

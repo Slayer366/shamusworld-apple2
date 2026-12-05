@@ -65,6 +65,7 @@
 #include "custmouse.h"
 #include "gamecontroller.h"
 #include "osk.h"
+#include "archive.h"
 
 // Debug and misc. defines
 
@@ -969,29 +970,46 @@ int main(int argc, char *argv[])
 	SpeechSetEnabled(settings.speechEnabled);
 	SpeechSetVolume(settings.speechVolume);
 
-//	const char *commandLineHDImage = NULL;
-//	const char *commandLineFloppyImage = NULL;
-	const char *commandLineHDImages[3] = { NULL, NULL, NULL };
-	const char *commandLineFloppyImages[3] = { NULL, NULL, NULL };
-	unsigned int commandLineHDImageCount = 0;
-	unsigned int commandLineFloppyImageCount = 0;
+	std::vector<std::string> commandLineHDImages;
+	std::vector<std::string> commandLineFloppyImages;
 	bool commandLineTooManyImages = (argc > 4);
-//	if (argc == 2) {
+	bool zipContainsTooManyImages = false;
+
+	// Three command-line argument limit. A ZIP can
+	// contribute multiple image paths after extraction.
 	for (int arg = 1; arg < argc && arg <= 3; ++arg) {
-		bool isHardDisk = false;
-//		bool recognized = ClassifyCommandLineImage(argv[1], isHardDisk);
-//		if (recognized && isHardDisk) {
-//			commandLineHDImage = argv[1];
-//		} else {
-//			commandLineFloppyImage = argv[1];
-//		}
-		bool recognized = ClassifyCommandLineImage(argv[arg], isHardDisk);
-		if (recognized && isHardDisk) {
-			commandLineHDImages[commandLineHDImageCount++] = argv[arg];
+		if (IsArchiveFile(argv[arg])) {
+			std::vector<std::string> extractedImages;
+			if (!ExtractArchiveImages(argv[arg], extractedImages)) {
+				continue;
+			}
+			unsigned int archiveHDCount = 0;
+			unsigned int archiveFloppyCount = 0;
+			for (size_t i = 0; i < extractedImages.size(); ++i) {
+				bool isHardDisk = false;
+				if (ClassifyCommandLineImage(extractedImages[i].c_str(), isHardDisk) && isHardDisk) {
+					commandLineHDImages.push_back(extractedImages[i]);
+					++archiveHDCount;
+				} else {
+					commandLineFloppyImages.push_back(extractedImages[i]);
+					++archiveFloppyCount;
+				}
+			}
+			if (archiveHDCount > 1 || archiveFloppyCount > 2) {
+				zipContainsTooManyImages = true;
+			}
 		} else {
-			commandLineFloppyImages[commandLineFloppyImageCount++] = argv[arg];
+			bool isHardDisk = false;
+			if (ClassifyCommandLineImage(argv[arg], isHardDisk) && isHardDisk) {
+				commandLineHDImages.push_back(argv[arg]);
+			} else {
+				commandLineFloppyImages.push_back(argv[arg]);
+			}
 		}
 	}
+
+	unsigned int commandLineHDImageCount = (unsigned int)commandLineHDImages.size();
+	unsigned int commandLineFloppyImageCount = (unsigned int)commandLineFloppyImages.size();
 
 	srand(time(NULL));			// Initialize RNG
 
@@ -1072,14 +1090,14 @@ int main(int argc, char *argv[])
 		for (unsigned int i = 0; i < commandLineHDImageCount; ++i) {
 			if (HardDriveIsMounted()) {
 				if (!commandLineExtraHDImage) {
-					commandLineExtraHDImage = commandLineHDImages[i];
+					commandLineExtraHDImage = commandLineHDImages[i].c_str();
 				}
 				continue;
 			}
-			if (InstallHardDrive(SLOT7, commandLineHDImages[i], false)) {
+			if (InstallHardDrive(SLOT7, commandLineHDImages[i].c_str(), false)) {
 				hdImageOK = true;
 			} else if (!commandLineHDError) {
-				commandLineHDError = commandLineHDImages[i];
+				commandLineHDError = commandLineHDImages[i].c_str();
 			}
 		}
 	} else {
@@ -1150,15 +1168,15 @@ So we need to decouple the CPU thread from the host video thread, and have the C
 	for (unsigned int i = 0; i < commandLineFloppyImageCount; ++i) {
 		if (nextFloppyDrive >= 2) {
 			if (!commandLineExtraFloppyImage) {
-				commandLineExtraFloppyImage = commandLineFloppyImages[i];
+				commandLineExtraFloppyImage = commandLineFloppyImages[i].c_str();
 			}
 			continue;
 		}
-		if (floppyDrive[0].LoadImage(commandLineFloppyImages[i], nextFloppyDrive)) {
+		if (floppyDrive[0].LoadImage(commandLineFloppyImages[i].c_str(), nextFloppyDrive)) {
 			++nextFloppyDrive;
 		} else {
-			printf("Could not load floppy disk image: %s \n", commandLineFloppyImages[i]);
-			ReportBadImage(commandLineFloppyImages[i]);
+			printf("Could not load floppy disk image: %s \n", commandLineFloppyImages[i].c_str());
+			ReportBadImage(commandLineFloppyImages[i].c_str());
 		}
 	}
 
@@ -1213,6 +1231,9 @@ So we need to decouple the CPU thread from the host video thread, and have the C
 	if (commandLineTooManyImages) {
 		WriteLog("CLI: More than three image arguments supplied; arguments after the third were ignored.\n");
 		SpawnErrorMessage("Only three command-line images are supported");
+	}
+	if (zipContainsTooManyImages) {
+		SpawnErrorMessage("ZIP contains too many disks; extract it manually");
 	}
 
 	running = true;

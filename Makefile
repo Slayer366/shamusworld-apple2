@@ -94,7 +94,7 @@ LDFLAGS = $(EXTRA)
 # Link in the gprof lib
 #LIBS = -L/usr/local/lib -L/usr/lib `sdl2-config $(SDLLIBTYPE)` -lstdc++ -lz $(GLLIB) -pg
 #LIBS = -L/usr/local/lib -L/usr/lib $(SDL_LIBS) -lstdc++ -lz $(GLLIB) -pg
-LIBS = $(SDL_LIBS) -lstdc++ -lz -lm $(GLLIB)
+LIBS = $(SDL_LIBS) -lstdc++ -lzip -lz -lm $(GLLIB)
 
 #INCS = -I. -I./src -I/usr/local/include -I/usr/include
 INCS = -I. -I./src
@@ -115,6 +115,7 @@ OBJS = \
 	obj/firmware.o        \
                               \
 	obj/apple2-icon-64x64.o \
+	obj/archive.o         \
 	obj/charset.o         \
 	obj/crc32.o           \
 	obj/dis65c02.o        \
