@@ -1460,11 +1460,11 @@ static void FrameCallback(void)
 
 	while (SDL_PollEvent(&event))
 	{
-		GameControllerHandleEvent(event);
-
 		if (OSK_HandleEvent(&event)) {
 			continue;
 		}
+
+		GameControllerHandleEvent(event);
 
 		switch (event.type)
 		{

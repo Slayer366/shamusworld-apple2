@@ -72,6 +72,28 @@ static int g_OSKAlphaMode = 0;
 static Uint32 g_OSKLastInputTime = 0;
 static const Uint32 OSK_INPUT_DELAY = 75;
 
+/* Prevent immediate Select/Back/Escape presses from immediately closing the OSK. */
+static Uint32 g_OSKLastToggleTime = 0;
+static int g_OSKLastToggleSource = 0;
+
+static bool OSK_ToggleAllowed(int source)
+{
+	Uint32 now = SDL_GetTicks();
+
+	if (g_OSKLastToggleSource != 0 &&
+		source != g_OSKLastToggleSource &&
+		(Uint32)(now - g_OSKLastToggleTime) < 250)
+	{
+		/* Consume the paired event from the same physical input. */
+		g_OSKLastToggleSource = 0;
+		return false;
+	}
+
+	g_OSKLastToggleTime = now;
+	g_OSKLastToggleSource = source;
+	return true;
+}
+
 static void AddKey(int x, int y, int w, int h,
 									 const char *label, int key, int type, int row)
 {
@@ -835,7 +857,9 @@ bool OSK_HandleEvent(SDL_Event *event)
 	if (!g_bOSKVisible) {
 		if (event->type == SDL_CONTROLLERBUTTONDOWN && event->cbutton.button == SDL_CONTROLLER_BUTTON_BACK)
 		{
-			OSK_Show();
+			if (OSK_ToggleAllowed(2)) {
+				OSK_Show();
+			}
 			return true;
 		}
 
@@ -850,7 +874,9 @@ bool OSK_HandleEvent(SDL_Event *event)
 
 			/* Physical Escape closes the OSK. */
 			if (sym == SDLK_ESCAPE) {
-				OSK_Hide();
+				if (!event->key.repeat && OSK_ToggleAllowed(1)) {
+					OSK_Hide();
+				}
 				return true;
 			}
 
@@ -890,12 +916,15 @@ bool OSK_HandleEvent(SDL_Event *event)
 				}
 			}
 
-			return false;
+//			return false;
+			// Don't let physical keyboard input reach the emulated Apple II while the OSK is visible.
+			return true;
 		}
 
 		case SDL_KEYUP:
+/*
 		{
-			/* Consume matching keypad releases while keyboard fallback is active. */
+			// Consume matching keypad releases while keyboard fallback is active.
 			if (!GameControllerHasAttachedController()) {
 				switch (event->key.keysym.sym)
 				{
@@ -913,12 +942,17 @@ bool OSK_HandleEvent(SDL_Event *event)
 			}
 			return false;
 		}
+*/
+			// Consume all physical key releases while the OSK is visible.
+			return true;
 
 		case SDL_CONTROLLERBUTTONDOWN:
 		{
 			if (event->cbutton.button == SDL_CONTROLLER_BUTTON_BACK)
 			{
-				OSK_Hide();
+				if (OSK_ToggleAllowed(2)) {
+					OSK_Hide();
+				}
 				return true;
 			}
 			if (event->cbutton.button == SDL_CONTROLLER_BUTTON_A ||
