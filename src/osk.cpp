@@ -527,6 +527,22 @@ static bool OSK_AllowInput()
 	return true;
 }
 
+/* Select OSK key under the mouse if hovered. */
+static int OSK_KeyAtPosition(int x, int y)
+{
+	for (int i = 0; i < g_keyCount; i++) {
+		const OSKKey &key = g_keys[i];
+
+		if (key.row >= 0 && key.w > 0 && key.h > 0 &&
+			x >= key.x && x < key.x + key.w &&
+			y >= key.y && y < key.y + key.h) {
+			return i;
+		}
+	}
+
+	return -1;
+}
+
 /* Move selection to the nearest key in the requested direction. */
 static void MoveHorizontal(int direction)
 {
@@ -798,6 +814,7 @@ void OSK_Show()
 
 		BuildKeyboard();
 		LoadOSKSpriteSheet();
+		//LayoutKeyboard(VIRTUAL_SCREEN_WIDTH, VIRTUAL_SCREEN_HEIGHT);
 
 		g_bOSKVisible = true;
 
@@ -946,6 +963,36 @@ bool OSK_HandleEvent(SDL_Event *event)
 			// Consume all physical key releases while the OSK is visible.
 			return true;
 
+
+		// Mouse control
+		case SDL_MOUSEMOTION:
+		{
+			const int key = OSK_KeyAtPosition(event->motion.x, event->motion.y);
+			if (key >= 0) {
+				g_selected = key;
+			}
+			return true;
+		}
+
+		case SDL_MOUSEBUTTONDOWN:
+		{
+			if (event->button.button == SDL_BUTTON_LEFT) {
+				const int key = OSK_KeyAtPosition(event->button.x, event->button.y);
+				if (key >= 0) {
+					g_selected = key;
+					if (OSK_AllowInput()) {
+						ActivateSelected();
+					}
+				}
+			}
+			return true;
+		}
+
+		case SDL_MOUSEBUTTONUP:
+			return true;
+
+
+		// Controller(s)
 		case SDL_CONTROLLERBUTTONDOWN:
 		{
 			if (event->cbutton.button == SDL_CONTROLLER_BUTTON_BACK)

@@ -164,6 +164,17 @@ static bool GUIHasMouse(void)
 	return (GUI::sidebarState == SBS_SHOWN) || (GUI::sidebarState == SBS_SHOWING) || DiskSelector::showWindow || Config::showWindow;
 }
 
+// The OSK needs an absolute pointer, so release any guest-requested capture
+// while it is visible.  The guest can recapture the mouse after the OSK closes.
+static void ReleaseRelativeMouseForOSK(void)
+{
+	if (relativeMouse) {
+		SDL_SetRelativeMouseMode(SDL_FALSE);
+		relativeMouse = false;
+		relativeAccumX = relativeAccumY = 0.0f;
+	}
+}
+
 static void BlinkTimer(void);
 
 #ifdef THREADED_65C02
@@ -1450,7 +1461,7 @@ static void FrameCallback(void)
 	// Software that uses the mouse as a relative device gets the host mouse
 	// captured, so it never runs out of room to move.  Holding Ctrl lets go
 	// of it (for getting at the sidebar, or leaving the window).
-	bool wantRelative = MouseCardWantsRelative() && !GUIHasMouse() && !(SDL_GetModState() & KMOD_CTRL);
+	bool wantRelative = MouseCardWantsRelative() && !GUIHasMouse() && !(SDL_GetModState() & KMOD_CTRL) && !OSK_IsVisible();
 
 	if (wantRelative != relativeMouse) {
 		SDL_SetRelativeMouseMode(wantRelative ? SDL_TRUE : SDL_FALSE);
@@ -1460,7 +1471,27 @@ static void FrameCallback(void)
 
 	while (SDL_PollEvent(&event))
 	{
+		// Keep the custom cursor in sync even when the OSK consumes mouse motion.
+		if (event.type == SDL_MOUSEMOTION && !relativeMouse) {
+			custMouse.setPosition(event.motion.x, event.motion.y);
+		}
+
+		// Right-click is reserved for toggling the OSK.
+		if ((event.type == SDL_MOUSEBUTTONDOWN || event.type == SDL_MOUSEBUTTONUP) &&
+			event.button.button == SDL_BUTTON_RIGHT) {
+			if (event.type == SDL_MOUSEBUTTONDOWN) {
+				OSK_Toggle();
+				if (OSK_IsVisible()) {
+					ReleaseRelativeMouseForOSK();
+				}
+			}
+			continue;
+		}
+
 		if (OSK_HandleEvent(&event)) {
+			if (OSK_IsVisible()) {
+				ReleaseRelativeMouseForOSK();
+			}
 			continue;
 		}
 
@@ -1808,7 +1839,9 @@ static void FrameCallback(void)
 			break;
 
 		case SDL_MOUSEBUTTONDOWN:
-			GUI::MouseDown(event.button.x, event.button.y, event.motion.state);
+			if (event.button.button == SDL_BUTTON_LEFT) {
+				GUI::MouseDown(event.button.x, event.button.y, event.motion.state);
+			}
 
 			if (event.button.button == SDL_BUTTON_LEFT && !GUIHasMouse()) {
 				MouseCardHostButton(true);
@@ -1817,7 +1850,9 @@ static void FrameCallback(void)
 			break;
 
 		case SDL_MOUSEBUTTONUP:
-			GUI::MouseUp(event.button.x, event.button.y, event.motion.state);
+			if (event.button.button == SDL_BUTTON_LEFT) {
+				GUI::MouseUp(event.button.x, event.button.y, event.motion.state);
+			}
 
 			// Always let go, even if the GUI grabbed the mouse in the meantime
 			if (event.button.button == SDL_BUTTON_LEFT) {
@@ -1941,7 +1976,7 @@ static void FrameCallback(void)
 	GUI::Render(sdlRenderer);
 	OSK_Draw(sdlRenderer);
 	// While the Apple software has the mouse on, it draws its own pointer
-	if ((hideMouseTimeout > 0) && !(MouseCardIsActive() && !GUIHasMouse())) {
+	if (OSK_IsVisible() || ((hideMouseTimeout > 0) && !(MouseCardIsActive() && !GUIHasMouse()))) {
 		custMouse.draw(sdlRenderer);
 	}
 	SDL_RenderPresent(sdlRenderer);
