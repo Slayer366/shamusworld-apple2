@@ -808,10 +808,6 @@ void OSK_Hide(void)
 
 void OSK_Show()
 {
-		if (!GameControllerIsEnabled()) {
-			return;
-		}
-
 		BuildKeyboard();
 		LoadOSKSpriteSheet();
 		//LayoutKeyboard(VIRTUAL_SCREEN_WIDTH, VIRTUAL_SCREEN_HEIGHT);
@@ -847,10 +843,6 @@ bool OSK_HandleEvent(SDL_Event *event)
 		return false;
 	}
 
-	if (!GameControllerIsEnabled()) {
-		return false;
-	}
-
 	/* Synthetic key events */
 	if ((event->type == SDL_KEYDOWN || event->type == SDL_KEYUP) &&
 			event->key.windowID == g_OSKSyntheticWindowID)
@@ -858,7 +850,7 @@ bool OSK_HandleEvent(SDL_Event *event)
 		return false;
 	}
 
-	// Ctrl+Shift+K toggles the OSK when joystick support is enabled.
+	// Ctrl+Shift+K toggles the OSK.
 	// The OSK can be controlled by the Numeric Keypad if no controllers are detected.
 	if (event->type == SDL_KEYDOWN
 		&& (event->key.keysym.mod & KMOD_CTRL)
@@ -872,7 +864,7 @@ bool OSK_HandleEvent(SDL_Event *event)
 	}
 
 	if (!g_bOSKVisible) {
-		if (event->type == SDL_CONTROLLERBUTTONDOWN && event->cbutton.button == SDL_CONTROLLER_BUTTON_BACK)
+		if (GameControllerIsEnabled() && event->type == SDL_CONTROLLERBUTTONDOWN && event->cbutton.button == SDL_CONTROLLER_BUTTON_BACK)
 		{
 			if (OSK_ToggleAllowed(2)) {
 				OSK_Show();
@@ -995,6 +987,10 @@ bool OSK_HandleEvent(SDL_Event *event)
 		// Controller(s)
 		case SDL_CONTROLLERBUTTONDOWN:
 		{
+			if (!GameControllerIsEnabled()) {
+				return false;
+			}
+
 			if (event->cbutton.button == SDL_CONTROLLER_BUTTON_BACK)
 			{
 				if (OSK_ToggleAllowed(2)) {
@@ -1043,10 +1039,15 @@ bool OSK_HandleEvent(SDL_Event *event)
 		}
 
 		case SDL_CONTROLLERBUTTONUP:
-			return true;
+			//return true;
+			return GameControllerIsEnabled();
 
 		case SDL_CONTROLLERAXISMOTION:
 		{
+			if (!GameControllerIsEnabled()) {
+				return false;
+			}
+
 				Sint16 value = event->caxis.value;
 				int axis = event->caxis.axis;
 
