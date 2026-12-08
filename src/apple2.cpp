@@ -1716,6 +1716,7 @@ static void FrameCallback(void)
 			else if (event.key.keysym.sym == SDLK_F5)
 			{
 				VolumeDown();
+				settings.speakerVolume = (GetVolume() * 100 + 8) / 16;
 				char volStr[19] = "[****************]";
 
 				for(int i=GetVolume(); i<16; i++) {
@@ -1727,6 +1728,7 @@ static void FrameCallback(void)
 			else if (event.key.keysym.sym == SDLK_F6)
 			{
 				VolumeUp();
+				settings.speakerVolume = (GetVolume() * 100 + 8) / 16;
 				char volStr[19] = "[****************]";
 
 				for(int i=GetVolume(); i<16; i++) {
@@ -1739,18 +1741,28 @@ static void FrameCallback(void)
 			{
 				// 4th root of 2 is ~1.18920711500272 (~1.5 dB)
 				// This attenuates by ~3 dB
-				VAY_3_8910::maxVolume /= 1.4142135f;
-				SpawnMessage("MB Volume: %d", (int)VAY_3_8910::maxVolume);
+			//	VAY_3_8910::maxVolume /= 1.4142135f;
+			//	SpawnMessage("MB Volume: %d", (int)VAY_3_8910::maxVolume);
+				settings.mockingboardVolume -= 10;
+				if (settings.mockingboardVolume < 0) settings.mockingboardVolume = 0;
+				VAY_3_8910::maxVolume = 8192.0f * (settings.mockingboardVolume / 100.0f);
+				SpawnMessage("MB Volume: %d%%", settings.mockingboardVolume);
 			}
 			else if (event.key.keysym.sym == SDLK_F8)
 			{
-				VAY_3_8910::maxVolume *= 1.4142135f;
-				SpawnMessage("MB Volume: %d", (int)VAY_3_8910::maxVolume);
+			//	VAY_3_8910::maxVolume *= 1.4142135f;
+			//	SpawnMessage("MB Volume: %d", (int)VAY_3_8910::maxVolume);
+				settings.mockingboardVolume += 10;
+				if (settings.mockingboardVolume > MAX_MOCKINGBOARD_VOLUME) {
+					settings.mockingboardVolume = MAX_MOCKINGBOARD_VOLUME;
+				}
+				VAY_3_8910::maxVolume = 8192.0f * (settings.mockingboardVolume / 100.0f);
+				SpawnMessage("MB Volume: %d%%", settings.mockingboardVolume);
 			}
 			else if (event.key.keysym.sym == SDLK_F9)
 			{
 				floppyDrive[0].CreateBlankImage(1);
-				//	SpawnMessage("Image cleared...");
+			//	SpawnMessage("Image cleared...");
 			}
 			else if (event.key.keysym.sym == SDLK_F10)
 			{
@@ -1761,7 +1773,7 @@ static void FrameCallback(void)
 			else if (event.key.keysym.sym == SDLK_F11)
 			{
 				dumpDis = !dumpDis;
-				SpawnMessage("Trace: %s", (dumpDis ? "ON" : "off"));
+				SpawnMessage("Trace: %s", (dumpDis ? "ON" : "OFF"));
 			}
 			else if (event.key.keysym.sym == SDLK_F12)
 			{

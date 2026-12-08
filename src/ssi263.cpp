@@ -11,6 +11,7 @@
 #include "mockingboard.h"
 #include "ssi263phonemes.h"
 #include "sound.h"
+#include "settings.h"
 
 
 // SSI-263 registers
@@ -134,6 +135,8 @@ void SpeechSetVolume(int percent)
 {
 	if (percent < 0) {
 		percent = 0;
+	} else if (percent > MAX_SPEECH_VOLUME) {
+		percent = MAX_SPEECH_VOLUME;
 	}
 
 	speechGain = (float)percent / 100.0f;

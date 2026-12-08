@@ -67,12 +67,15 @@ void LoadSettings(void)
 	settings.renderType = GetValue("renderType", 0);
 	settings.autoStateSaving = GetValue("autoSaveState", false);
 	settings.enhancedDiskSpeed = GetValue("enhancedDiskSpeed", true);
-	settings.speakerVolume = GetPercentValue("speakerVolume", 75, 100);
+//	settings.speakerVolume = GetPercentValue("speakerVolume", 75, 100);
+	settings.speakerVolume = GetPercentValue("speakerVolume", DEFAULT_SPEAKER_VOLUME, MAX_SPEAKER_VOLUME);
 	settings.mouseCardEnabled = GetValue("mouseCardEnabled", false);
 	settings.mockingboardEnabled = GetValue("mockingboardEnabled", true);
-	settings.mockingboardVolume = GetPercentValue("mockingboardVolume", 100, 1000);
+//	settings.mockingboardVolume = GetPercentValue("mockingboardVolume", 100, 1000);
+	settings.mockingboardVolume = GetPercentValue("mockingboardVolume", DEFAULT_MOCKINGBOARD_VOLUME, MAX_MOCKINGBOARD_VOLUME);
 	settings.speechEnabled = GetValue("speechEnabled", true);
-	settings.speechVolume = GetPercentValue("speechVolume", 100, 400);
+//	settings.speechVolume = GetPercentValue("speechVolume", 100, 400);
+	settings.speechVolume = GetPercentValue("speechVolume", DEFAULT_SPEECH_VOLUME, MAX_SPEECH_VOLUME);
 
 	// The Mouse Card and first Mockingboard share slot 4.
 	// If the config file enables both, preserve the Mockingboard default and disable the mouse.

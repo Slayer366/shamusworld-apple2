@@ -18,6 +18,17 @@
 #endif
 #include <stdint.h>
 
+// Volume enum constants
+enum
+{
+	DEFAULT_SPEAKER_VOLUME = 75,
+	MAX_SPEAKER_VOLUME = 100,
+	DEFAULT_MOCKINGBOARD_VOLUME = 100,
+	MAX_MOCKINGBOARD_VOLUME = 200,
+	DEFAULT_SPEECH_VOLUME = 100,
+	MAX_SPEECH_VOLUME = 200
+};
+
 // Settings struct
 
 struct Settings

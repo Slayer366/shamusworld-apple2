@@ -728,7 +728,7 @@ void Switch80COL(uint16_t address, uint8_t)
 void SwitchALTCHARSET(uint16_t address, uint8_t)
 {
 	alternateCharset = (bool)(address & 0x01);
-WriteLog("Setting ALTCHARSET to %s...\n", (alternateCharset ? "ON" : "off"));
+WriteLog("Setting ALTCHARSET to %s...\n", (alternateCharset ? "ON" : "OFF"));
 }
 
 uint8_t ReadKeyStrobe(uint16_t)
@@ -928,7 +928,7 @@ WriteLog("SwitchLC: Read/write bank 2\n");
 
 uint8_t SwitchTEXTR(uint16_t address)
 {
-WriteLog("Setting TEXT to %s...\n", (address & 0x01 ? "ON" : "off"));
+WriteLog("Setting TEXT to %s...\n", (address & 0x01 ? "ON" : "OFF"));
 	textMode = (bool)(address & 0x01);
 //	return 0;
 	// Seems this is needed for some things...
@@ -937,13 +937,13 @@ WriteLog("Setting TEXT to %s...\n", (address & 0x01 ? "ON" : "off"));
 
 void SwitchTEXTW(uint16_t address, uint8_t)
 {
-WriteLog("Setting TEXT to %s...\n", (address & 0x01 ? "ON" : "off"));
+WriteLog("Setting TEXT to %s...\n", (address & 0x01 ? "ON" : "OFF"));
 	textMode = (bool)(address & 0x01);
 }
 
 uint8_t SwitchMIXEDR(uint16_t address)
 {
-WriteLog("Setting MIXED to %s...\n", (address & 0x01 ? "ON" : "off"));
+WriteLog("Setting MIXED to %s...\n", (address & 0x01 ? "ON" : "OFF"));
 	mixedMode = (bool)(address & 0x01);
 //	return 0;
 	// Seems this is needed for some things...
@@ -952,7 +952,7 @@ WriteLog("Setting MIXED to %s...\n", (address & 0x01 ? "ON" : "off"));
 
 void SwitchMIXEDW(uint16_t address, uint8_t)
 {
-WriteLog("Setting MIXED to %s...\n", (address & 0x01 ? "ON" : "off"));
+WriteLog("Setting MIXED to %s...\n", (address & 0x01 ? "ON" : "OFF"));
 	mixedMode = (bool)(address & 0x01);
 }
 
@@ -984,7 +984,7 @@ void SwitchPAGE2W(uint16_t address, uint8_t)
 
 uint8_t SwitchHIRESR(uint16_t address)
 {
-WriteLog("Setting HIRES to %s...\n", (address & 0x01 ? "ON" : "off"));
+WriteLog("Setting HIRES to %s...\n", (address & 0x01 ? "ON" : "OFF"));
 	hiRes = (bool)(address & 0x01);
 
 	// HIRES decides whether PAGE2 overrides RAMRD/RAMWRT for $2000-$3FFF (when 80STORE is on)
@@ -998,7 +998,7 @@ WriteLog("Setting HIRES to %s...\n", (address & 0x01 ? "ON" : "off"));
 
 void SwitchHIRESW(uint16_t address, uint8_t)
 {
-WriteLog("Setting HIRES to %s...\n", (address & 0x01 ? "ON" : "off"));
+WriteLog("Setting HIRES to %s...\n", (address & 0x01 ? "ON" : "OFF"));
 	hiRes = (bool)(address & 0x01);
 
 	if (store80Mode) {
@@ -1008,7 +1008,7 @@ WriteLog("Setting HIRES to %s...\n", (address & 0x01 ? "ON" : "off"));
 
 uint8_t SwitchDHIRESR(uint16_t address)
 {
-WriteLog("Setting DHIRES to %s (ioudis = %s)...\n", ((address & 0x01) ^ 0x01 ? "ON" : "off"), (ioudis ? "ON" : "off"));
+WriteLog("Setting DHIRES to %s (ioudis = %s)...\n", ((address & 0x01) ^ 0x01 ? "ON" : "OFF"), (ioudis ? "ON" : "OFF"));
 	// Hmm, this breaks convention too, like SLOTCXROM
 	if (ioudis)
 		dhires = !((bool)(address & 0x01));
@@ -1020,7 +1020,7 @@ WriteLog("Setting DHIRES to %s (ioudis = %s)...\n", ((address & 0x01) ^ 0x01 ? "
 
 void SwitchDHIRESW(uint16_t address, uint8_t)
 {
-WriteLog("Setting DHIRES to %s (ioudis = %s)...\n", ((address & 0x01) ^ 0x01 ? "ON" : "off"), (ioudis ? "ON" : "off"));
+WriteLog("Setting DHIRES to %s (ioudis = %s)...\n", ((address & 0x01) ^ 0x01 ? "ON" : "OFF"), (ioudis ? "ON" : "OFF"));
 	if (ioudis)
 		dhires = !((bool)(address & 0x01));
 }

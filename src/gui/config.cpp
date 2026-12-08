@@ -16,8 +16,12 @@
 #include "harddrive.h"
 #include "log.h"
 #include "settings.h"
+#include "sound.h"
+#include "ssi263.h"
+#include "vay8910.h"
 #include "video.h"
 #include "gfx/harddrive-icon.c"
+#include "gfx/vol_icons.c"
 
 //#define C_WIDTH	402
 //#define C_HEIGHT	322
@@ -27,18 +31,19 @@
 #define C_YPOS		((VIRTUAL_SCREEN_HEIGHT - C_HEIGHT) / 2)
 
 #define HD_ICON_X		174
-#define HD_ICON_Y		222
+#define HD_ICON_Y		234
 #define HD_ICON_W		52
 #define HD_ICON_H		64
 #define HD_EJECT_X		195
-#define HD_EJECT_Y		291
+#define HD_EJECT_Y		302
 #define HD_EJECT_HOT_X	191
-#define HD_EJECT_HOT_Y	287
+#define HD_EJECT_HOT_Y	298
 #define HD_EJECT_HOT_W	20
 #define HD_EJECT_HOT_H	18
 
 static SDL_Texture * window = NULL;
 static SDL_Texture * hardDriveIcon = NULL;
+static SDL_Texture * volumeButtonStrip = NULL;
 //static uint32_t windowPixels[C_WIDTH * C_HEIGHT];
 //static SDL_Texture * cardTex[3] = { 0 };
 //static SDL_Texture * cardBay = NULL;
@@ -70,6 +75,37 @@ static const char cardNote[]           = "Only Mockingboard or Mouse Card can be
 static const char cbMockingboardText[] = "Enable Mockingboard support";
 static const char cbMouseCardText[]    = "Enable Mouse Card support";
 static const char restartNote[]        = "NOTE: Some settings require an emulator restart.";
+
+enum VolumeDevice {
+	VOLDEV_SPEAKER = 0,
+	VOLDEV_MOCKINGBOARD,
+	VOLDEV_SPEECH,
+	VOLDEV_COUNT
+};
+
+enum VolumeButtonType {
+	VOLBTN_DOWN = 0,
+	VOLBTN_RESET,
+	VOLBTN_UP,
+	VOLBTN_COUNT
+};
+
+struct VolumeButton
+{
+	SDL_Rect rect;
+	bool hovered;
+};
+
+// The label begins at the minus button's left edge. The percentage field is
+// right-aligned to the plus button's right edge.
+static const char *volumeLabels[VOLDEV_COUNT] = { "Sound", "Mockingboard", "Speech" };
+static const int volumeGroupX[VOLDEV_COUNT] =   {      24,            132,      288 };
+static const int volumeGroupWidth[VOLDEV_COUNT] = {    88,            136,       88 };
+static const int volumeLabelY = 175;
+static const int volumeButtonY = 196;
+static const int volumeButtonWidth = 28;
+static const int volumeButtonHeight = 18;
+static VolumeButton volumeButtons[VOLDEV_COUNT][VOLBTN_COUNT];
 
 static const char cbChecked[(9 * 11) + 1] =
 	"       @@"
@@ -164,6 +200,155 @@ m zorched to D ($6D -> $44) [0110 1101 -> 0100 0100]
 
 */
 
+static void InitializeVolumeButtons(void)
+{
+	for (int device = 0; device < VOLDEV_COUNT; device++)
+	{
+		const int x = volumeGroupX[device];
+		const int width = volumeGroupWidth[device];
+		const int positions[VOLBTN_COUNT] = {
+			x,
+			x + ((width - volumeButtonWidth) / 2),
+			x + width - volumeButtonWidth
+		};
+
+		for (int button = 0; button < VOLBTN_COUNT; button++)
+		{
+			volumeButtons[device][button].rect = {
+				positions[button], volumeButtonY,
+				volumeButtonWidth, volumeButtonHeight
+			};
+			volumeButtons[device][button].hovered = false;
+		}
+	}
+}
+
+static int GetSpeakerVolumePercent(void)
+{
+	return (GetVolume() * 100 + 8) / 16;
+}
+
+static int GetMockingboardVolumePercent(void)
+{
+	const float percent = (VAY_3_8910::maxVolume * 100.0f) / 8192.0f;
+	return (percent <= 0.0f) ? 0 : (int)(percent + 0.5f);
+}
+
+static int GetVolumePercent(int device)
+{
+	switch (device)
+	{
+	case VOLDEV_SPEAKER:      return GetSpeakerVolumePercent();
+	case VOLDEV_MOCKINGBOARD: return GetMockingboardVolumePercent();
+	case VOLDEV_SPEECH:       return settings.speechVolume;
+	default:                  return 0;
+	}
+}
+
+static void AdjustVolume(int device, int button)
+{
+	const bool reset = (button == VOLBTN_RESET);
+	const bool increase = (button == VOLBTN_UP);
+
+	switch (device)
+	{
+	case VOLDEV_SPEAKER:
+		if (reset) {
+			SetVolumePercent(DEFAULT_SPEAKER_VOLUME);
+		} else if (increase) {
+			VolumeUp();
+		} else {
+			VolumeDown();
+		}
+		settings.speakerVolume = GetSpeakerVolumePercent();
+		break;
+
+	case VOLDEV_MOCKINGBOARD:
+	{
+		int percent = reset ? DEFAULT_MOCKINGBOARD_VOLUME
+			: GetMockingboardVolumePercent() + (increase ? 10 : -10);
+		if (percent < 0) percent = 0;
+		if (percent > MAX_MOCKINGBOARD_VOLUME) percent = MAX_MOCKINGBOARD_VOLUME;
+		VAY_3_8910::maxVolume = 8192.0f * (percent / 100.0f);
+		settings.mockingboardVolume = percent;
+		break;
+	}
+
+	case VOLDEV_SPEECH:
+		if (reset) {
+			settings.speechVolume = DEFAULT_SPEECH_VOLUME;
+		} else {
+		//	settings.speechVolume += increase ? 5 : -5;
+			settings.speechVolume += increase ? 10 : -10;
+			if (settings.speechVolume < 0) settings.speechVolume = 0;
+			if (settings.speechVolume > MAX_SPEECH_VOLUME) {
+				settings.speechVolume = MAX_SPEECH_VOLUME;
+			}
+		}
+		SpeechSetVolume(settings.speechVolume);
+		break;
+	}
+}
+
+static void DrawVolumeControls(SDL_Renderer *renderer)
+{
+	// Keep each device's controls in its own softly tinted cubicle.
+	static const SDL_Rect volumePanels[VOLDEV_COUNT] = {
+		{ 20, 170, 96, 50 },
+		{ 128, 170, 144, 50 },
+		{ 284, 170, 96, 50 }
+	};
+
+	for (int device = 0; device < VOLDEV_COUNT; device++) {
+		SDL_SetRenderDrawColor(renderer, 0x86, 0x4A, 0x18, 0xFF);
+		SDL_RenderFillRect(renderer, &volumePanels[device]);
+		SDL_SetRenderDrawColor(renderer, 0xA8, 0x70, 0x3E, 0xFF);
+		SDL_RenderDrawRect(renderer, &volumePanels[device]);
+	}
+
+	// Shift the existing character-grid text by the remainder so the label
+	// row can sit between two font rows without changing the GUI drawing API.
+	SDL_Rect originalViewport;
+	SDL_RenderGetViewport(renderer, &originalViewport);
+
+	for (int device = 0; device < VOLDEV_COUNT; device++)
+	{
+		SDL_Rect labelViewport = originalViewport;
+		labelViewport.x += volumeGroupX[device] % FONT_WIDTH;
+		labelViewport.y += volumeLabelY % FONT_HEIGHT;
+		SDL_RenderSetViewport(renderer, &labelViewport);
+		GUI::DrawString(renderer, volumeGroupX[device] / FONT_WIDTH,
+			volumeLabelY / FONT_HEIGHT, volumeLabels[device]);
+
+		char percentText[16];
+		snprintf(percentText, sizeof(percentText), "%3d%%", GetVolumePercent(device));
+		const int percentFieldX = volumeGroupX[device] + volumeGroupWidth[device] - (4 * FONT_WIDTH);
+		const int percentTextX = percentFieldX + ((strlen(percentText) > 4)
+			? (4 - (int)strlen(percentText)) * FONT_WIDTH : 0);
+		GUI::DrawStringColor(renderer, percentTextX / FONT_WIDTH,
+			volumeLabelY / FONT_HEIGHT, percentText, 0xF0, 0xE4, 0xC8);
+
+
+		SDL_RenderSetViewport(renderer, &originalViewport);
+
+		for (int button = 0; button < VOLBTN_COUNT; button++)
+		{
+			const VolumeButton &volumeButton = volumeButtons[device][button];
+			if (volumeButtonStrip) {
+				SDL_Rect source = { button * 29, 0, volumeButtonWidth, volumeButtonHeight };
+				SDL_RenderCopy(renderer, volumeButtonStrip, &source, &volumeButton.rect);
+			}
+
+			// Match the existing green selector outline used for the hard-drive icon.
+			if (volumeButton.hovered) {
+				GUI::DrawBox(renderer, volumeButton.rect.x - 2, volumeButton.rect.y - 2,
+					volumeButton.rect.w + 4, volumeButton.rect.h + 4,
+					0x20, 0xFF, 0x20);
+			}
+		}
+	}
+}
+
 void Config::Init(SDL_Renderer * renderer)
 {
 	window = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ABGR8888,
@@ -180,6 +365,18 @@ void Config::Init(SDL_Renderer * renderer)
 	}
 
 	hardDriveIcon = GUI::CreateTexture(renderer, &hard_drive_icon);
+
+	volumeButtonStrip = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ABGR8888,
+		SDL_TEXTUREACCESS_STATIC, vol_icons.width, vol_icons.height);
+	if (volumeButtonStrip) {
+		SDL_SetTextureBlendMode(volumeButtonStrip, SDL_BLENDMODE_BLEND);
+		if (SDL_UpdateTexture(volumeButtonStrip, NULL, vol_icons.pixel_data,
+			vol_icons.width * vol_icons.bytes_per_pixel) != 0) {
+			SDL_DestroyTexture(volumeButtonStrip);
+			volumeButtonStrip = NULL;
+		}
+	}
+	InitializeVolumeButtons();
 
 /* (were) Card Slot draggable labeled items
 	for(int t=0; t<3; t++)
@@ -266,6 +463,13 @@ void Config::HideWindow(void)
 	showWindow = false;
 	hardDriveHovered = false;
 	hardDriveEjectHovered = false;
+
+	for (int device = 0; device < VOLDEV_COUNT; device++) {
+		for (int button = 0; button < VOLBTN_COUNT; button++) {
+			volumeButtons[device][button].hovered = false;
+		}
+	}
+
 	refresh = true;
 }
 
@@ -278,6 +482,22 @@ void Config::MouseDown(int32_t x, int32_t y, uint32_t buttons)
 
 	int32_t nx = x - C_XPOS;
 	int32_t ny = y - C_YPOS;
+
+	for (int device = 0; device < VOLDEV_COUNT; device++)
+	{
+		for (int button = 0; button < VOLBTN_COUNT; button++)
+		{
+			const SDL_Rect &rect = volumeButtons[device][button].rect;
+			if (nx >= rect.x && nx < rect.x + rect.w
+				&& ny >= rect.y && ny < rect.y + rect.h)
+			{
+				AdjustVolume(device, button);
+				refresh = true;
+				return;
+			}
+		}
+	}
+
 	if (HardDriveIsMounted()
 		&& nx >= HD_EJECT_HOT_X && nx < (HD_EJECT_HOT_X + HD_EJECT_HOT_W)
 		&& ny >= HD_EJECT_HOT_Y && ny < (HD_EJECT_HOT_Y + HD_EJECT_HOT_H))
@@ -428,6 +648,13 @@ void Config::MouseMove(int32_t x, int32_t y, uint32_t buttons)
 		showWindow = false;
 		hardDriveHovered = false;
 		hardDriveEjectHovered = false;
+
+		for (int device = 0; device < VOLDEV_COUNT; device++) {
+			for (int button = 0; button < VOLBTN_COUNT; button++) {
+				volumeButtons[device][button].hovered = false;
+			}
+		}
+
 		refresh = true;
 		return;
 	}
@@ -444,6 +671,21 @@ void Config::MouseMove(int32_t x, int32_t y, uint32_t buttons)
 	hardDriveEjectHovered = HardDriveIsMounted()
 		&& nx >= HD_EJECT_HOT_X && nx < (HD_EJECT_HOT_X + HD_EJECT_HOT_W)
 		&& ny >= HD_EJECT_HOT_Y && ny < (HD_EJECT_HOT_Y + HD_EJECT_HOT_H);
+
+	for (int device = 0; device < VOLDEV_COUNT; device++)
+	{
+		for (int button = 0; button < VOLBTN_COUNT; button++)
+		{
+			VolumeButton &volumeButton = volumeButtons[device][button];
+			const SDL_Rect &rect = volumeButton.rect;
+			const bool oldHover = volumeButton.hovered;
+			volumeButton.hovered = (nx >= rect.x && nx < rect.x + rect.w
+				&& ny >= rect.y && ny < rect.y + rect.h);
+			if (oldHover != volumeButton.hovered) {
+				refresh = true;
+			}
+		}
+	}
 
 	if (!oldHardDriveHovered && hardDriveHovered) {
 		const char *imageName = HardDriveGetImageName();
@@ -591,6 +833,12 @@ WriteLog("Config: textLen=%u, key=%02X\n", textLen, key);
 
 void Config::DrawElements(SDL_Renderer * renderer)
 {
+	// DrawElements renders into the config texture, but the renderer draw
+	// color is shared with the main render target. Preserve it so the config
+	// window's background/panel colors cannot affect later main-screen clears.
+	Uint8 oldR, oldG, oldB, oldA;
+	SDL_GetRenderDrawColor(renderer, &oldR, &oldG, &oldB, &oldA);
+
 	SDL_SetRenderDrawColor(renderer, 0x7F, 0x3F, 0x00, 0xEF);
 	SDL_RenderClear(renderer);
 
@@ -657,6 +905,8 @@ void Config::DrawElements(SDL_Renderer * renderer)
 		}
 	}
 
+	DrawVolumeControls(renderer);
+
 	// Hard-drive icon, centered at the bottom of the config window.
 	if (hardDriveIcon) {
 		SDL_Rect driveRect = { HD_ICON_X, HD_ICON_Y, HD_ICON_W, HD_ICON_H };
@@ -672,18 +922,37 @@ void Config::DrawElements(SDL_Renderer * renderer)
 			hardDriveEjectHovered ? 0xFF : 0xAA,
 			hardDriveEjectHovered ? 0x20 : 0x00);
 	}
+
+	// Restore the caller's draw color before Config::Render switches back to
+	// the main target. SDL_RenderClear uses this shared renderer state.
+	SDL_SetRenderDrawColor(renderer, oldR, oldG, oldB, oldA);
 }
 
 
 void Config::Render(SDL_Renderer * renderer)
 {
-	if (!(window && showWindow))
+	if (!(window && showWindow)) {
 		return;
+	}
+
+	// Keyboard volume controls can change values while this window is open.
+	// Compare the displayed values each frame so the readouts stay current.
+	static int lastVolumePercent[VOLDEV_COUNT] = { -1, -1, -1 };
+	for (int device = 0; device < VOLDEV_COUNT; device++) {
+		if (GetVolumePercent(device) != lastVolumePercent[device]) {
+			refresh = true;
+		}
+	}
 
 	if (refresh)
 	{
 		SDL_SetRenderTarget(renderer, window);
 		DrawElements(renderer);
+		// If F5, F6, F7, or F8 keys are used to change the volumes while the
+		// config GUI window is open, perform a window refresh
+		for (int device = 0; device < VOLDEV_COUNT; device++) {
+			lastVolumePercent[device] = GetVolumePercent(device);
+		}
 		refresh = false;
 	}
 
