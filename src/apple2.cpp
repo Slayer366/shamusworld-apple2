@@ -967,14 +967,158 @@ static void ReportBadImage(const char * path)
 	SpawnErrorMessage("Could not load: %s", name);
 }
 
+static void PrintCommandLineHelp(void)
+{
+	printf(
+		"\n"
+		"ShamusWorld Apple2 Emulator\n"
+		"\n"
+		"Usage: apple2 [options] [disk image(s)]\n"
+		"\n"
+		"Options:\n"
+		"  -h, --help            Display this help text\n"
+		"  -c, --cfg <FILE>      Use an alternate config file\n"
+		"  -d, --disk-dir <DIR>  Set directory used by GUI disk browser\n"
+		"  -f, --fullscreen      Start in fullscreen mode\n"
+		"  --mouse               Enable Mouse Card (disables Mockingboard)\n"
+		"\n"
+		"Command-line options override config settings for the current session.\n"
+		"Using these will not modify any configuration files.\n"
+		"\n"
+		"Supported formats: dsk, do, bin, nib, nb2, woz, po, hdv, 2mg, 2img, zip, gz\n"
+		"\n"
+		"Pass disk image(s) directly to load them at startup.\n"
+		"Up to 2 floppy disks and 1 hard disk can be mounted.\n"
+		"  Example: apple2 disk1.dsk disk2.dsk harddisk.hdv\n"
+		"\n"
+		"ZIP and GZ files can be used and can be passed directly to load one.\n"
+		"When an archive contains multiple images, the first 2 floppy images\n"
+		"and 1st hard disk image are loaded.  Any additional images are ignored.\n"
+		"It is recommended to extract an archive that contains many disk images.\n"
+		"\n"
+	);
+}
+
+static bool HasCfgExtension(const char *path)
+{
+	const char *dot = strrchr(path, '.');
+	return dot && strlen(dot) == 4 &&
+	       tolower((unsigned char)dot[1]) == 'c' &&
+	       tolower((unsigned char)dot[2]) == 'f' &&
+	       tolower((unsigned char)dot[3]) == 'g';
+}
+
 
 //
 // Main loop
 //
 int main(int argc, char *argv[])
 {
+	std::string altConfig;
+	std::string diskDirectory;
+	std::vector<std::string> diskArguments;
+	bool optionsEnded = false;
+	bool fullscreenCLI = false;
+	bool mouseCLI = false;
+
+	for (int i = 1; i < argc; ++i) {
+		const char *arg = argv[i];
+
+		if (!optionsEnded && (!strcmp(arg, "--help") || !strcmp(arg, "-h"))) {
+			PrintCommandLineHelp();
+			return 0;
+		}
+
+		if (!optionsEnded && !strcmp(arg, "--")) {
+			optionsEnded = true;
+			continue;
+		}
+
+		if (!optionsEnded && (!strcmp(arg, "--fullscreen") || !strcmp(arg, "-f"))) {
+			fullscreenCLI = true;
+			continue;
+		}
+
+		if (!optionsEnded && !strcmp(arg, "--mouse")) {
+			mouseCLI = true;
+			continue;
+		}
+
+		if (!optionsEnded && (!strcmp(arg, "--cfg") || !strcmp(arg, "-c") ||
+													!strcmp(arg, "--disk-dir") || !strcmp(arg, "-d")))
+		{
+			bool isConfig = (!strcmp(arg, "--cfg") || !strcmp(arg, "-c"));
+
+			if (++i >= argc || argv[i][0] == '\0') {
+				fprintf(stderr, "Error: %s requires a %s argument.\n", arg, isConfig ? "file" : "directory");
+				return 1;
+			}
+
+			if (isConfig) {
+				if (!altConfig.empty()) {
+					fprintf(stderr, "Error: configuration file specified more than once.\n");
+					return 1;
+				}
+				altConfig = argv[i];
+			} else {
+				if (!diskDirectory.empty()) {
+					fprintf(stderr, "Error: disk directory specified more than once.\n");
+					return 1;
+				}
+				diskDirectory = argv[i];
+			}
+
+			continue;
+		}
+
+		if (!optionsEnded && arg[0] == '-') {
+			fprintf(stderr, "Error: unknown option '%s'. Use --help for more info.\n", arg);
+			return 1;
+		}
+
+		diskArguments.push_back(arg);
+	}
+
+	if (!altConfig.empty() && !HasCfgExtension(altConfig.c_str())) {
+		fprintf(stderr, "Error: '%s' is not a valid .cfg file.\n", altConfig.c_str());
+		return 1;
+	}
+
 	InitLog("./apple2.log");
-	LoadSettings();
+//	LoadSettings();
+	if (!LoadSettings(altConfig.empty() ? NULL : altConfig.c_str())) {
+		if (!altConfig.empty()) {
+			fprintf(stderr, "Error: could not read configuration file '%s'.\n", altConfig.c_str());
+		} else {
+			fprintf(stderr, "Error: could not read the configuration file.\n");
+		}
+		return 1;
+	}
+
+	if (fullscreenCLI) {
+		settings.fullscreen = true;
+	}
+
+	if (mouseCLI) {
+		settings.mockingboardEnabled = false;
+		settings.mouseCardEnabled = true;
+		settings.mouseCardModeCLI = true;
+	}
+
+	if (!diskDirectory.empty()) {
+		if (diskDirectory.size() > MAX_PATH) {
+			fprintf(stderr, "Error: disk directory path is too long.\n");
+			return 1;
+		}
+		strcpy(settings.disksPath, diskDirectory.c_str());
+		size_t pathLength = strlen(settings.disksPath);
+		if (pathLength && settings.disksPath[pathLength - 1] != '/' && pathLength < MAX_PATH) {
+			settings.disksPath[pathLength] = '/';
+			settings.disksPath[pathLength + 1] = '\0';
+		}
+		settings.disksPathCLI = true;
+	}
+
 
 	SetVolumePercent(settings.speakerVolume);
 	VAY_3_8910::maxVolume = 8192.0f * (settings.mockingboardVolume / 100.0f);
@@ -983,15 +1127,20 @@ int main(int argc, char *argv[])
 
 	std::vector<std::string> commandLineHDImages;
 	std::vector<std::string> commandLineFloppyImages;
-	bool commandLineTooManyImages = (argc > 4);
+//	bool commandLineTooManyImages = (argc > 4);
+	bool commandLineTooManyImages = (diskArguments.size() > 3);
 	bool zipContainsTooManyImages = false;
 
-	// Three command-line argument limit. A ZIP can
+	// Three images command-line argument limit. An archive can
 	// contribute multiple image paths after extraction.
-	for (int arg = 1; arg < argc && arg <= 3; ++arg) {
-		if (IsArchiveFile(argv[arg])) {
+//	for (int arg = 1; arg < argc && arg <= 3; ++arg) {
+//		if (IsArchiveFile(argv[arg])) {
+	for (size_t arg = 0; arg < diskArguments.size() && arg < 3; ++arg) {
+		const char *diskArgument = diskArguments[arg].c_str();
+		if (IsArchiveFile(diskArgument)) {
 			std::vector<std::string> extractedImages;
-			if (!ExtractArchiveImages(argv[arg], extractedImages)) {
+//			if (!ExtractArchiveImages(argv[arg], extractedImages)) {
+			if (!ExtractArchiveImages(diskArgument, extractedImages)) {
 				continue;
 			}
 			unsigned int archiveHDCount = 0;
@@ -1011,10 +1160,13 @@ int main(int argc, char *argv[])
 			}
 		} else {
 			bool isHardDisk = false;
-			if (ClassifyCommandLineImage(argv[arg], isHardDisk) && isHardDisk) {
-				commandLineHDImages.push_back(argv[arg]);
+//			if (ClassifyCommandLineImage(argv[arg], isHardDisk) && isHardDisk) {
+//				commandLineHDImages.push_back(argv[arg]);
+			if (ClassifyCommandLineImage(diskArgument, isHardDisk) && isHardDisk) {
+				commandLineHDImages.push_back(diskArgument);
 			} else {
-				commandLineFloppyImages.push_back(argv[arg]);
+//				commandLineFloppyImages.push_back(argv[arg]);
+				commandLineFloppyImages.push_back(diskArgument);
 			}
 		}
 	}

@@ -59,6 +59,8 @@ struct Settings
 
 	char BIOSPath[MAX_PATH + 1];
 	char disksPath[MAX_PATH + 1];
+	bool disksPathCLI;       // Runtime-only command-line override; never saved to config
+	bool mouseCardModeCLI;   // Runtime-only Mouse Card/Mockingboard override; never saved to config
 	char autoStatePath[MAX_PATH + 1];
 	char hd[2][MAX_PATH + 1];
 
@@ -72,7 +74,8 @@ struct Settings
 
 // Exported functions
 
-void LoadSettings(void);
+//void LoadSettings(void);
+bool LoadSettings(const char * altConfig);
 void SaveSettings(void);
 
 // Exported variables

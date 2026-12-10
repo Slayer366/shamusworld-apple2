@@ -31,12 +31,13 @@ static const char configPath[5][32] = {
 };
 
 static int8_t configLoc = -1;
+static std::string altConfigPath;
 static std::map<std::string, std::string> keystore;
 
 // Private function prototypes
 
 static int8_t FindConfig(void);
-static void ParseConfigFile(void);
+static bool ParseConfigFile(void);
 static bool GetValue(const char *, bool);
 static int GetValue(const char *, int);
 static int GetPercentValue(const char *, int, int);
@@ -52,9 +53,16 @@ static void UpdateConfigFile(void);
 //
 // Load Apple2's settings
 //
-void LoadSettings(void)
+//void LoadSettings(void)
+bool LoadSettings(const char * altConfig)
 {
-	ParseConfigFile();
+	altConfigPath = altConfig ? altConfig : "";
+	settings.disksPathCLI = false;
+	settings.mouseCardModeCLI = false;
+//	ParseConfigFile();
+	if (!ParseConfigFile()) {
+		return false;
+	}
 
 	settings.useJoystick = GetValue("useJoystick", false);
 	settings.twoJoysticks = GetValue("2Joysticks", false);
@@ -104,6 +112,7 @@ void LoadSettings(void)
 //	settings.cardSlot[4] = GetValue("card5", 0);	// AHSSCSI
 
 	CheckForTrailingSlash(settings.disksPath);
+	return true;
 }
 
 
@@ -116,8 +125,10 @@ void SaveSettings(void)
 
 	SetValue("enhancedDiskSpeed", settings.enhancedDiskSpeed);
 	SetValue("speakerVolume", settings.speakerVolume);
-	SetValue("mouseCardEnabled", settings.mouseCardEnabled);
-	SetValue("mockingboardEnabled", settings.mockingboardEnabled);
+	if (!settings.mouseCardModeCLI) {
+		SetValue("mouseCardEnabled", settings.mouseCardEnabled);
+		SetValue("mockingboardEnabled", settings.mockingboardEnabled);
+	}
 	SetValue("mockingboardVolume", settings.mockingboardVolume);
 	SetValue("speechEnabled", settings.speechEnabled);
 	SetValue("speechVolume", settings.speechVolume);
@@ -134,7 +145,9 @@ void SaveSettings(void)
 	SetValue("renderType", settings.renderType);
 //	SetValue("windowX", settings.winX);
 //	SetValue("windowY", settings.winY);
-	SetValue("disks", settings.disksPath);
+	if (!settings.disksPathCLI) {
+		SetValue("disks", settings.disksPath);
+	}
 	SetValue("harddrive1", settings.hd[0]);
 	SetValue("harddrive2", settings.hd[1]);
 //	SetValue("card1", settings.cardSlot[0]);
@@ -167,17 +180,25 @@ static int8_t FindConfig()
 //
 // Read & parse the configuration file into our keystore
 //
-static void ParseConfigFile(void)
+static bool ParseConfigFile(void)
 {
-	configLoc = FindConfig();
+//	configLoc = FindConfig();
+	configLoc = altConfigPath.empty() ? FindConfig() : -2;
 
 	if (configLoc == -1)
 	{
 		WriteLog("Settings: Couldn't find configuration file. Using defaults...\n");
-		return;
+		return true;
 	}
 
-	char * buf = (char *)ReadFile(configPath[configLoc]);
+//	char * buf = (char *)ReadFile(configPath[configLoc]);
+	const char * selectedPath = (configLoc == -2) ? altConfigPath.c_str() : configPath[configLoc];
+	char * buf = (char *)ReadFile(selectedPath);
+	if (buf == NULL)
+	{
+		WriteLog("Settings: Could not read configuration file \"%s\".\n", selectedPath);
+		return false;
+	}
 	std::string s(buf);
 
 	const std::string delim = "\n\r";
@@ -207,6 +228,7 @@ static void ParseConfigFile(void)
 	}
 
 	free(buf);
+	return true;
 }
 
 
@@ -313,15 +335,27 @@ static void CheckForTrailingSlash(char * path)
 static void UpdateConfigFile(void)
 {
 	// Sanity check
-	if (configLoc == -1)
+//	if (configLoc == -1)
+	bool createConfig = (configLoc == -1);
+	if (createConfig)
 	{
 		WriteLog("Settings: Creating default config...\n");
 		configLoc = 0;
 	}
-
+/*
 	char * buf = (char *)ReadFile(configPath[configLoc]);
 
 	FILE * f = fopen(configPath[configLoc], "w");
+*/
+	const char * selectedPath = (configLoc == -2) ? altConfigPath.c_str() : configPath[configLoc];
+	char * buf = (char *)ReadFile(selectedPath);
+	if (buf == NULL && !createConfig)
+	{
+		WriteLog("Settings: Could not read config file for updating!\n");
+		return;
+	}
+
+	FILE * f = fopen(selectedPath, "w");
 
 	if (f == NULL)
 	{
@@ -330,7 +364,9 @@ static void UpdateConfigFile(void)
 		return;
 	}
 
-	std::string s(buf);
+//	std::string s(buf);
+	std::string s(buf ? buf : "");
+	free(buf);
 
 	const std::string delim = "\n\r";
 	std::string::size_type start = 0;
@@ -375,6 +411,6 @@ static void UpdateConfigFile(void)
 		fprintf(f, "%s = %s\n", i->first.c_str(), i->second.c_str());
 
 	fclose(f);
-	free(buf);
+//	free(buf);
 }
 
