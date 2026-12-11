@@ -76,6 +76,14 @@ static const Uint32 OSK_INPUT_DELAY = 75;
 static Uint32 g_OSKLastToggleTime = 0;
 static int g_OSKLastToggleSource = 0;
 
+/* Suppress the Escape event paired with Select closing the OSK.
+** This prevents Escape from being sent to the emulated Apple II
+** which can pause emulation or back out of menus.
+*/
+static int g_OSKEscapeSuppressState = 0; /* 0 = idle, 1 = wait for keydown, 2 = wait for keyup */
+static Uint32 g_OSKEscapeSuppressTime = 0;
+static const Uint32 OSK_ESCAPE_SUPPRESS_WINDOW = 250;
+
 static bool OSK_ToggleAllowed(int source)
 {
 	Uint32 now = SDL_GetTicks();
@@ -850,6 +858,23 @@ bool OSK_HandleEvent(SDL_Event *event)
 		return false;
 	}
 
+	/* Consume the mapped Escape down/up pair after Select closes the OSK. */
+	if (g_OSKEscapeSuppressState != 0) {
+		Uint32 now = SDL_GetTicks();
+		if ((Uint32)(now - g_OSKEscapeSuppressTime) > OSK_ESCAPE_SUPPRESS_WINDOW) {
+			g_OSKEscapeSuppressState = 0;
+		} else if (g_OSKEscapeSuppressState == 1 && event->type == SDL_KEYDOWN &&
+				event->key.keysym.sym == SDLK_ESCAPE) {
+			g_OSKEscapeSuppressState = 2;
+			g_OSKEscapeSuppressTime = now;
+			return true;
+		} else if (g_OSKEscapeSuppressState == 2 && event->type == SDL_KEYUP &&
+				event->key.keysym.sym == SDLK_ESCAPE) {
+			g_OSKEscapeSuppressState = 0;
+			return true;
+		}
+	}
+
 	// Ctrl+Shift+K toggles the OSK.
 	// The OSK can be controlled by the Numeric Keypad if no controllers are detected.
 	if (event->type == SDL_KEYDOWN
@@ -994,6 +1019,8 @@ bool OSK_HandleEvent(SDL_Event *event)
 			if (event->cbutton.button == SDL_CONTROLLER_BUTTON_BACK)
 			{
 				if (OSK_ToggleAllowed(2)) {
+					g_OSKEscapeSuppressState = 1;
+					g_OSKEscapeSuppressTime = SDL_GetTicks();
 					OSK_Hide();
 				}
 				return true;
