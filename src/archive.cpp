@@ -40,40 +40,6 @@ static bool IsDiskImage(const std::string &name)
 		HasExtension(name, ".2img") || HasExtension(name, ".hdv");
 }
 
-static unsigned long long HashString(const std::string &value)
-{
-	unsigned long long hash = 1469598103934665603ULL;
-	for (size_t i = 0; i < value.size(); ++i) {
-		hash ^= (unsigned char)value[i];
-		hash *= 1099511628211ULL;
-	}
-
-	return hash;
-}
-
-static bool Fingerprint(const std::string &path, unsigned long long &hash)
-{
-	FILE *file = fopen(path.c_str(), "rb");
-	if (!file) {
-		return false;
-	}
-
-	hash = 1469598103934665603ULL;
-	unsigned char buffer[16384];
-	size_t count;
-
-	while ((count = fread(buffer, 1, sizeof(buffer), file)) != 0)
-		for (size_t i = 0; i < count; ++i) {
-			hash ^= buffer[i];
-			hash *= 1099511628211ULL;
-		}
-
-	bool ok = !ferror(file);
-	fclose(file);
-
-	return ok;
-}
-
 static std::string ParentDirectory(const std::string &path)
 {
 	size_t slash = path.find_last_of("/");
@@ -94,36 +60,113 @@ static std::string BaseName(const std::string &path)
 	return slash == std::string::npos ? path : path.substr(slash + 1);
 }
 
-static int PathStat(const char *path, struct stat *st)
+static bool EnsureDirectory(const std::string &directory)
 {
-	return lstat(path, st);
-}
-
-static std::string PrepareOutputDirectory(const std::string &archive)
-{
-	std::string directory = ParentDirectory(archive) + "/.swunzipped";
 	struct stat st;
 
-	if (PathStat(directory.c_str(), &st) != 0) {
+	if (lstat(directory.c_str(), &st) != 0) {
 		if (mkdir(directory.c_str(), 0775) != 0 && errno != EEXIST) {
-			WriteLog("WARNING: Could not create .swunzipped directory (errno %d).\n", errno);
-			return "";
+			WriteLog("WARNING: Could not create extraction directory (errno %d).\n", errno);
+			return false;
 		}
 	}
 
-	if (PathStat(directory.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) {
-		WriteLog("WARNING: .swunzipped is not an accessible directory.\n");
-		return "";
+	if (lstat(directory.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) {
+		WriteLog("WARNING: Extraction path is not an accessible directory.\n");
+		return false;
 	}
 
 	if ((st.st_mode & 0775) != 0775 &&
 		(chmod(directory.c_str(), (st.st_mode & 07777) | 0775) != 0 ||
-		 PathStat(directory.c_str(), &st) != 0 || (st.st_mode & 0775) != 0775))
+		 lstat(directory.c_str(), &st) != 0 || (st.st_mode & 0775) != 0775))
 	{
-		WriteLog("WARNING: Could not set .swunzipped permissions to at least 775.\n");
+		WriteLog("WARNING: Could not set extraction directory permissions to at least 775.\n");
 	}
 
-	return directory;
+	return true;
+}
+
+static bool ArchiveHash(const std::string &archive, uint32_t &hash)
+{
+	FILE *file = fopen(archive.c_str(), "rb");
+	if (!file) {
+		return false;
+	}
+
+	hash = 2166136261u;
+	unsigned char buffer[32768];
+	size_t bytesRead;
+	while ((bytesRead = fread(buffer, 1, sizeof(buffer), file)) > 0) {
+		for (size_t i = 0; i < bytesRead; ++i) {
+			hash ^= buffer[i];
+			hash *= 16777619u;
+		}
+	}
+
+	bool ok = !ferror(file);
+	fclose(file);
+	return ok;
+}
+
+static std::string ArchiveNamePrefix(const std::string &archive)
+{
+	std::string name = BaseName(archive);
+
+	if (HasExtension(name, ".tar.gz")) {
+		name.erase(name.size() - 7);
+	} else if (HasExtension(name, ".tgz") || HasExtension(name, ".tar")) {
+		name.erase(name.find_last_of('.'));
+	} else if (HasExtension(name, ".zip") || HasExtension(name, ".gz")) {
+		name.erase(name.find_last_of('.'));
+	}
+
+	if (IsDiskImage(name)) {
+		name.erase(name.find_last_of('.'));
+	}
+
+	std::string prefix;
+	for (size_t i = 0; i < name.size() && prefix.size() < 10; ++i) {
+		unsigned char ch = (unsigned char)name[i];
+		if (isalnum(ch)) {
+			prefix += (char)tolower(ch);
+		} else if ((ch == '-' || ch == '_') && !prefix.empty() &&
+			(prefix[prefix.size() - 1] != '-' && prefix[prefix.size() - 1] != '_')) {
+			prefix += (char)ch;
+		}
+	}
+
+	while (!prefix.empty() && (prefix[prefix.size() - 1] == '-' || prefix[prefix.size() - 1] == '_')) {
+		prefix.erase(prefix.size() - 1);
+	}
+
+	return prefix.empty() ? "archive" : prefix;
+}
+
+static std::string PrepareOutputDirectory(const std::string &archive)
+{
+	std::string root = ParentDirectory(archive) + "/.swunzipped";
+	if (!EnsureDirectory(root)) {
+		return "";
+	}
+
+	uint32_t hash = 0;
+	char hashText[9];
+	if (ArchiveHash(archive, hash)) {
+		snprintf(hashText, sizeof(hashText), "%08x", (unsigned int)hash);
+	} else {
+		strcpy(hashText, "nohash");
+		WriteLog("WARNING: Could not calculate archive hash for '%s'; using the nohash extraction directory.\n", BaseName(archive).c_str());
+	}
+
+	std::string directory = root + "/" + ArchiveNamePrefix(archive) + "-" + hashText;
+
+	return EnsureDirectory(directory) ? directory : "";
+}
+
+static bool ExistingImage(const std::string &path)
+{
+	struct stat st;
+	return lstat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode);
 }
 
 // Validate the complete archive path, then flatten it to its filename.
@@ -157,58 +200,26 @@ static bool GetImageName(const char *entryName, std::string &imageName)
 	return !imageName.empty() && imageName != "." && imageName != ".." && IsDiskImage(imageName);
 }
 
-static std::string MetadataPath(const std::string &directory, const char *prefix, const std::string &key)
+static void AddImage(std::vector<std::string> &images, const std::string &path)
 {
-	char name[48];
-	snprintf(name, sizeof(name), ".%s-%016llX", prefix, HashString(key));
+	for (size_t i = 0; i < images.size(); ++i)
+		if (images[i] == path) {
+			return;
+		}
+	images.push_back(path);
+}
 
+static std::string TemporaryPath(const std::string &directory, const std::string &imageName)
+{
+	uint32_t hash = 2166136261u;
+	for (size_t i = 0; i < imageName.size(); ++i) {
+		hash ^= (unsigned char)imageName[i];
+		hash *= 16777619u;
+	}
+
+	char name[18];
+	snprintf(name, sizeof(name), ".swtmp-%08x", (unsigned int)hash);
 	return directory + "/" + name;
-}
-
-static bool ReadMetadata(const std::string &path, unsigned long long &value)
-{
-	FILE *file = fopen(path.c_str(), "r");
-	if (!file) {
-		return false;
-	}
-
-	char text[32] = {};
-	bool ok = fgets(text, sizeof(text), file) != NULL;
-	fclose(file);
-
-	return ok && sscanf(text, "%16llx", &value) == 1;
-}
-
-static bool WriteMetadata(const std::string &path, unsigned long long value)
-{
-	FILE *file = fopen(path.c_str(), "w");
-	if (!file) {
-		return false;
-	}
-
-	bool ok = fprintf(file, "%016llX\n", value) > 0;
-	if (fclose(file) != 0) {
-		ok = false;
-	}
-
-	return ok;
-}
-
-static bool IsUnchangedArchive(const std::string &directory, const std::string &archive, unsigned long long fingerprint)
-{
-	unsigned long long saved;
-	return ReadMetadata(MetadataPath(directory, "archive", archive), saved) && saved == fingerprint;
-}
-
-static bool ImageBelongsToArchive(const std::string &directory, const std::string &imageName, const std::string &archive)
-{
-	unsigned long long saved;
-	return ReadMetadata(MetadataPath(directory, "owner", imageName), saved) && saved == HashString(archive);
-}
-
-static bool SaveImageOwner(const std::string &directory, const std::string &imageName, const std::string &archive)
-{
-	return WriteMetadata(MetadataPath(directory, "owner", imageName), HashString(archive));
 }
 
 static bool ReplaceFile(const std::string &temporary, const std::string &destination)
@@ -222,38 +233,6 @@ static bool ReplaceFile(const std::string &temporary, const std::string &destina
 	return false;
 }
 
-static std::string TemporaryPath(const std::string &directory, const std::string &imageName)
-{
-	char name[40];
-	snprintf(name, sizeof(name), ".swtmp-%016llX", HashString(imageName));
-	return directory + "/" + name;
-}
-
-static bool PrepareImage(const std::string &directory, const std::string &archive,
-	const std::string &imageName, bool unchanged, std::string &outputPath, bool &overwriting)
-{
-	outputPath = directory + "/" + imageName;
-	struct stat st;
-	bool exists = PathStat(outputPath.c_str(), &st) == 0 && S_ISREG(st.st_mode);
-	bool owned = ImageBelongsToArchive(directory, imageName, archive);
-	overwriting = exists && !owned;
-
-	if (unchanged && owned && exists) {
-		return false; // Already extracted; reuse it.
-	}
-
-	return true;
-}
-
-static void AddImage(std::vector<std::string> &images, const std::string &path)
-{
-	for (size_t i = 0; i < images.size(); ++i)
-		if (images[i] == path) {
-			return;
-		}
-	images.push_back(path);
-}
-
 static bool ExtractZip(const std::string &archive, const std::string &directory, std::vector<std::string> &images)
 {
 	zip_t *zip = zip_open(archive.c_str(), ZIP_RDONLY, NULL);
@@ -261,10 +240,7 @@ static bool ExtractZip(const std::string &archive, const std::string &directory,
 		return false;
 	}
 
-	unsigned long long fingerprint = 0;
-	bool haveFingerprint = Fingerprint(archive, fingerprint);
-	bool unchanged = haveFingerprint && IsUnchangedArchive(directory, archive, fingerprint);
-	bool allExtracted = haveFingerprint;
+	bool allExtracted = true;
 	zip_int64_t count = zip_get_num_entries(zip, 0);
 
 	if (count < 0) {
@@ -279,11 +255,8 @@ static bool ExtractZip(const std::string &archive, const std::string &directory,
 			continue;
 		}
 
-		std::string outputPath;
-		bool overwriting = false;
-		bool extract = PrepareImage(directory, archive, imageName, unchanged, outputPath, overwriting);
-
-		if (!extract) {
+		std::string outputPath = directory + "/" + imageName;
+		if (ExistingImage(outputPath)) {
 			AddImage(images, outputPath);
 			continue;
 		}
@@ -326,14 +299,6 @@ static bool ExtractZip(const std::string &archive, const std::string &directory,
 			continue;
 		}
 
-		if (overwriting) {
-			WriteLog("ARCHIVE: Overwrote '%s' in .swunzipped with the version from '%s'.\n", imageName.c_str(), BaseName(archive).c_str());
-		}
-
-		if (!SaveImageOwner(directory, imageName, archive)) {
-			allExtracted = false;
-		}
-
 		AddImage(images, outputPath);
 	}
 
@@ -342,15 +307,260 @@ static bool ExtractZip(const std::string &archive, const std::string &directory,
 		allExtracted = false;
 	}
 
-	if (allExtracted && haveFingerprint) {
-		allExtracted = WriteMetadata(MetadataPath(directory, "archive", archive), fingerprint);
-	}
-
 	if (!allExtracted) {
 		WriteLog("WARNING: One or more disk images in ZIP '%s' could not be processed.\n", BaseName(archive).c_str());
 	}
 
 	return true;
+}
+
+// tar handling
+struct TarInput
+{
+	FILE *file;
+	gzFile gzip;
+};
+
+static int ReadTar(TarInput &input, void *buffer, unsigned int size)
+{
+	if (input.gzip) {
+		return gzread(input.gzip, buffer, size);
+	}
+
+	size_t count = fread(buffer, 1, size, input.file);
+	if (count == 0 && ferror(input.file)) {
+		return -1;
+	}
+	return (int)count;
+}
+
+static bool ReadTarExact(TarInput &input, void *buffer, size_t size, bool allowEof, bool &eof)
+{
+	unsigned char *bytes = (unsigned char *)buffer;
+	size_t total = 0;
+	eof = false;
+
+	while (total < size) {
+		int count = ReadTar(input, bytes + total, (unsigned int)(size - total));
+		if (count < 0) {
+			return false;
+		}
+		if (count == 0) {
+			if (total == 0 && allowEof) {
+				eof = true;
+				return true;
+			}
+			return false;
+		}
+		total += (size_t)count;
+	}
+
+	return true;
+}
+
+static bool TarOctal(const unsigned char *field, size_t length, unsigned long long &value)
+{
+	size_t i = 0;
+	while (i < length && (field[i] == ' ' || field[i] == '\0')) {
+		++i;
+	}
+
+	value = 0;
+	bool haveDigit = false;
+	for (; i < length && field[i] != '\0' && field[i] != ' '; ++i) {
+		if (field[i] < '0' || field[i] > '7') {
+			return false;
+		}
+		if (value > (ULLONG_MAX - 7) / 8) {
+			return false;
+		}
+		value = value * 8 + (unsigned long long)(field[i] - '0');
+		haveDigit = true;
+	}
+
+	return haveDigit || value == 0;
+}
+
+static std::string TarField(const unsigned char *field, size_t length)
+{
+	size_t end = 0;
+	while (end < length && field[end] != '\0') {
+		++end;
+	}
+	return std::string((const char *)field, end);
+}
+
+static bool IsZeroTarBlock(const unsigned char *block)
+{
+	for (size_t i = 0; i < 512; ++i) {
+		if (block[i] != 0) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static bool CheckTarHeader(const unsigned char *header)
+{
+	unsigned long long expected;
+	if (!TarOctal(header + 148, 8, expected)) {
+		return false;
+	}
+
+	unsigned int checksum = 0;
+	for (size_t i = 0; i < 512; ++i) {
+		checksum += (i >= 148 && i < 156) ? (unsigned char)' ' : header[i];
+	}
+	return checksum == expected;
+}
+
+static bool CopyTarEntry(TarInput &input, FILE *output, unsigned long long size)
+{
+	unsigned char buffer[32768];
+	bool ok = true;
+
+	while (size > 0) {
+		unsigned int chunk = size > sizeof(buffer) ? sizeof(buffer) : (unsigned int)size;
+		bool eof = false;
+		if (!ReadTarExact(input, buffer, chunk, false, eof)) {
+			return false;
+		}
+		if (output && ok && fwrite(buffer, 1, chunk, output) != chunk) {
+			ok = false;
+		}
+		size -= chunk;
+	}
+
+	return ok;
+}
+
+static bool SkipTarEntry(TarInput &input, unsigned long long size)
+{
+	return CopyTarEntry(input, NULL, size);
+}
+
+static bool ExtractTar(const std::string &archive, const std::string &directory,
+	std::vector<std::string> &images, bool compressed)
+{
+	TarInput input;
+	input.file = NULL;
+	input.gzip = NULL;
+
+	if (compressed) {
+		input.gzip = gzopen(archive.c_str(), "rb");
+		if (!input.gzip) {
+			return false;
+		}
+	} else {
+		input.file = fopen(archive.c_str(), "rb");
+		if (!input.file) {
+			return false;
+		}
+	}
+
+	bool allExtracted = true;
+	for (;;) {
+		unsigned char header[512];
+		bool eof = false;
+		if (!ReadTarExact(input, header, sizeof(header), true, eof)) {
+			allExtracted = false;
+			break;
+		}
+		if (eof || IsZeroTarBlock(header)) {
+			break;
+		}
+		if (!CheckTarHeader(header)) {
+			allExtracted = false;
+			break;
+		}
+
+		unsigned long long size;
+		if (!TarOctal(header + 124, 12, size)) {
+			allExtracted = false;
+			break;
+		}
+
+		std::string entryName = TarField(header, 100);
+		std::string prefix = TarField(header + 345, 155);
+		if (!prefix.empty()) {
+			entryName = prefix + "/" + entryName;
+		}
+
+		char type = (char)header[156];
+		std::string imageName;
+		bool isImage = (type == '\0' || type == '0') && GetImageName(entryName.c_str(), imageName);
+		std::string outputPath;
+		std::string temporary;
+		FILE *output = NULL;
+
+		if (isImage) {
+			outputPath = directory + "/" + imageName;
+			if (ExistingImage(outputPath)) {
+				AddImage(images, outputPath);
+				isImage = false;
+			} else {
+				temporary = TemporaryPath(directory, imageName);
+				output = fopen(temporary.c_str(), "wb");
+				if (!output) {
+					allExtracted = false;
+					isImage = false;
+				}
+			}
+		}
+
+		bool copied = isImage ? CopyTarEntry(input, output, size) : SkipTarEntry(input, size);
+		if (output && fclose(output) != 0) {
+			copied = false;
+		}
+		if (isImage) {
+			if (copied && ReplaceFile(temporary, outputPath)) {
+				AddImage(images, outputPath);
+			} else {
+				remove(temporary.c_str());
+				allExtracted = false;
+			}
+		} else if (!copied) {
+			allExtracted = false;
+		}
+		if (!copied) {
+			break;
+		}
+
+		unsigned long long padding = (512 - (size % 512)) % 512;
+		if (padding && !SkipTarEntry(input, padding)) {
+			allExtracted = false;
+			break;
+		}
+	}
+
+	if (input.gzip) {
+		if (gzclose(input.gzip) != Z_OK) {
+			allExtracted = false;
+		}
+	} else if (fclose(input.file) != 0) {
+		allExtracted = false;
+	}
+
+	if (!allExtracted) {
+		WriteLog("WARNING: One or more disk images in TAR '%s' could not be processed.\n", BaseName(archive).c_str());
+	}
+	return true;
+}
+// end tar handling
+
+static bool ValidGzipHeader(const std::string &archive)
+{
+	FILE *file = fopen(archive.c_str(), "rb");
+	if (!file) {
+		return false;
+	}
+
+	unsigned char header[3];
+	bool valid = fread(header, 1, sizeof(header), file) == sizeof(header) &&
+		header[0] == 0x1f && header[1] == 0x8b && header[2] == 8;
+	fclose(file);
+
+	return valid;
 }
 
 static std::string GzipOriginalName(const std::string &archive)
@@ -401,7 +611,7 @@ static std::string GzipOriginalName(const std::string &archive)
 static bool ExtractGzip(const std::string &archive, const std::string &directory, std::vector<std::string> &images)
 {
 	std::string imageName = BaseName(archive);
-	if (!HasExtension(imageName, ".gz")) {
+	if (!HasExtension(imageName, ".gz") || !ValidGzipHeader(archive)) {
 		return false;
 	}
 
@@ -414,16 +624,8 @@ static bool ExtractGzip(const std::string &archive, const std::string &directory
 		return false;
 	}
 
-	unsigned long long fingerprint = 0;
-	if (!Fingerprint(archive, fingerprint)) {
-		return false;
-	}
-
-	bool unchanged = IsUnchangedArchive(directory, archive, fingerprint);
-	std::string outputPath;
-	bool overwriting = false;
-
-	if (!PrepareImage(directory, archive, imageName, unchanged, outputPath, overwriting)) {
+	std::string outputPath = directory + "/" + imageName;
+	if (ExistingImage(outputPath)) {
 		AddImage(images, outputPath);
 		return true;
 	}
@@ -463,14 +665,6 @@ static bool ExtractGzip(const std::string &archive, const std::string &directory
 		return false;
 	}
 
-	if (overwriting) {
-		WriteLog("ARCHIVE: Overwrote '%s' in .swunzipped with the version from '%s'.\n", imageName.c_str(), BaseName(archive).c_str());
-	}
-
-	if (!SaveImageOwner(directory, imageName, archive) || !WriteMetadata(MetadataPath(directory, "archive", archive), fingerprint)) {
-		WriteLog("WARNING: Could not save GZIP extraction information for '%s'.\n", BaseName(archive).c_str());
-	}
-
 	AddImage(images, outputPath);
 
 	return true;
@@ -484,7 +678,9 @@ bool IsArchiveFile(const char *filename)
 	}
 
 	std::string path(filename);
-	return HasExtension(path, ".zip") || HasExtension(path, ".gz");
+
+	return HasExtension(path, ".zip") || HasExtension(path, ".gz") ||
+					HasExtension(path, ".tar") || HasExtension(path, ".tgz");
 }
 
 bool ExtractArchiveImages(const char *filename, std::vector<std::string> &images)
@@ -499,7 +695,17 @@ bool ExtractArchiveImages(const char *filename, std::vector<std::string> &images
 		return false;
 	}
 
-	bool ok = HasExtension(archive, ".zip") ? ExtractZip(archive, directory, images) : ExtractGzip(archive, directory, images);
+	bool ok;
+	if (HasExtension(archive, ".zip")) {
+		ok = ExtractZip(archive, directory, images);
+	} else if (HasExtension(archive, ".tar.gz") || HasExtension(archive, ".tgz")) {
+		ok = ExtractTar(archive, directory, images, true);
+	} else if (HasExtension(archive, ".tar")) {
+		ok = ExtractTar(archive, directory, images, false);
+	} else {  // .gz
+		ok = ExtractGzip(archive, directory, images);
+	}
+
 	if (!ok) {
 		WriteLog("WARNING: Could not process archive '%s'.\n", BaseName(archive).c_str());
 	}
