@@ -47,11 +47,15 @@ static int AxisToPaddle(Sint16 axis)
 		return 128;
 	}
 
+/*
 	if (value < -deadzone) {
 		return 128 - ((-value - deadzone) * 128 / (32768 - deadzone));
 	}
 
 	return 128 + ((value - deadzone) * 127 / (32767 - deadzone));
+*/
+
+	return ((int)axis + 32768) >> 8;
 }
 
 static int DPadToPaddle(bool negative, bool positive)
@@ -72,6 +76,46 @@ static void ClearControllerState(void)
 	for (int i = 0; i < 2; i++) {
 		SDL_AtomicSet(&buttonStates[i], 0);
 	}
+}
+
+static void AxesToPaddles(Sint16 xAxis, Sint16 yAxis, int &x, int &y)
+{
+	x = AxisToPaddle(xAxis);
+	y = AxisToPaddle(yAxis);
+
+	// Square the circular movement range of modern analog sticks.
+	const int originalX = x;
+	const int center = 127;
+	const int halfCenter = center / 2;
+	const int upperThreshold = center + halfCenter;
+
+	if (y < halfCenter) {
+		if (x < halfCenter) {
+			// Upper-left quadrant.
+			x -= (halfCenter - y) / 2;
+			y -= (halfCenter - originalX) / 2;
+		} else if (x > upperThreshold) {
+			// Upper-right quadrant.
+			x += (halfCenter - y) / 2;
+			y -= (originalX - upperThreshold) / 2;
+		}
+	} else if (y > upperThreshold) {
+		if (x < halfCenter) {
+			// Lower-left quadrant.
+			x -= (y - upperThreshold) / 2;
+			y += (halfCenter - originalX) / 2;
+		} else if (x > upperThreshold) {
+			// Lower-right quadrant.
+			x += (y - upperThreshold) / 2;
+			y += (originalX - upperThreshold) / 2;
+		}
+	}
+
+	// Keep adjusted values inside the Apple II paddle range.
+	if (x < 0) x = 0;
+	else if (x > 255) x = 255;
+	if (y < 0) y = 0;
+	else if (y > 255) y = 255;
 }
 
 static int KeypadKeyIndex(const SDL_Keysym &key)
@@ -214,8 +258,13 @@ static void UpdateControllerPaddles(SDL_GameController *handle, bool hasLeftStic
 {
 	if (hasLeftStick && !settings.forceDPad)
 	{
-		SDL_AtomicSet(&paddleValues[firstPaddle], AxisToPaddle(SDL_GameControllerGetAxis(handle, SDL_CONTROLLER_AXIS_LEFTX)));
-		SDL_AtomicSet(&paddleValues[firstPaddle + 1], AxisToPaddle(SDL_GameControllerGetAxis(handle, SDL_CONTROLLER_AXIS_LEFTY)));
+//		SDL_AtomicSet(&paddleValues[firstPaddle], AxisToPaddle(SDL_GameControllerGetAxis(handle, SDL_CONTROLLER_AXIS_LEFTX)));
+//		SDL_AtomicSet(&paddleValues[firstPaddle + 1], AxisToPaddle(SDL_GameControllerGetAxis(handle, SDL_CONTROLLER_AXIS_LEFTY)));
+		int x, y;
+		AxesToPaddles(SDL_GameControllerGetAxis(handle, SDL_CONTROLLER_AXIS_LEFTX),
+									SDL_GameControllerGetAxis(handle, SDL_CONTROLLER_AXIS_LEFTY), x, y);
+		SDL_AtomicSet(&paddleValues[firstPaddle], x);
+		SDL_AtomicSet(&paddleValues[firstPaddle + 1], y);
 	}
 	else
 	{
@@ -268,8 +317,13 @@ void GameControllerUpdate(void)
 		// Preserve the existing four-paddle two-button mapping when only one controller
 		// is detected or available even if two-player mode is enabled.
 		UpdateControllerPaddles(controllers[0].handle, controllers[0].hasLeftStick, 0);
-		SDL_AtomicSet(&paddleValues[2], AxisToPaddle(SDL_GameControllerGetAxis(controllers[0].handle, SDL_CONTROLLER_AXIS_RIGHTX)));
-		SDL_AtomicSet(&paddleValues[3], AxisToPaddle(SDL_GameControllerGetAxis(controllers[0].handle, SDL_CONTROLLER_AXIS_RIGHTY)));
+//		SDL_AtomicSet(&paddleValues[2], AxisToPaddle(SDL_GameControllerGetAxis(controllers[0].handle, SDL_CONTROLLER_AXIS_RIGHTX)));
+//		SDL_AtomicSet(&paddleValues[3], AxisToPaddle(SDL_GameControllerGetAxis(controllers[0].handle, SDL_CONTROLLER_AXIS_RIGHTY)));
+		int x, y;
+		AxesToPaddles(SDL_GameControllerGetAxis(controllers[0].handle, SDL_CONTROLLER_AXIS_RIGHTX),
+									SDL_GameControllerGetAxis(controllers[0].handle, SDL_CONTROLLER_AXIS_RIGHTY), x, y);
+		SDL_AtomicSet(&paddleValues[2], x);
+		SDL_AtomicSet(&paddleValues[3], y);
 		SDL_AtomicSet(&buttonStates[0], SDL_GameControllerGetButton(controllers[0].handle, SDL_CONTROLLER_BUTTON_A));
 		SDL_AtomicSet(&buttonStates[1], SDL_GameControllerGetButton(controllers[0].handle, SDL_CONTROLLER_BUTTON_B));
 	}

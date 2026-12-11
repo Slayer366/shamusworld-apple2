@@ -1100,10 +1100,15 @@ uint8_t ReadPaddle0(uint16_t address)
 	if (paddleValue < 0) {
 		return 0xFF;
 	}
-
+/*
 	// Apple II paddle timing is approximately 11 CPU cycles per unit.
 	uint64_t elapsedCycles = mainCPU.clock - paddleStrobeCycle;
 	return (elapsedCycles < (uint64_t)paddleValue * 11) ? 0x80 : 0x00;
+*/
+	// Apple II paddle timing (2816 cycles across the 0-255 range).
+	static const double paddleCycleInterval = 2816.0 / 255.0;
+	uint64_t elapsedCycles = mainCPU.clock - paddleStrobeCycle;
+	return (elapsedCycles < (uint64_t)((double)paddleValue * paddleCycleInterval)) ? 0x80 : 0x00;
 }
 
 uint8_t ReadIOUDIS(uint16_t)
