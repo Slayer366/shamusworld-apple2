@@ -108,6 +108,12 @@ SDL_Texture * GUI::overlay = NULL;
 SDL_Rect GUI::olDst;
 int GUI::sidebarState = SBS_HIDDEN;
 int32_t GUI::dx = 0;
+
+// The GUI animations were written to take one step per rendered frame on a
+// 60 Hz display.  This is that step rate, but in steps per second instead.
+int GUI::animTicks = 1;
+#define GUI_ANIM_RATE  60.0
+
 int32_t GUI::iconSelected = -1;
 bool GUI::hasKeyboardFocus = false;
 bool GUI::powerOnState = true;
@@ -786,21 +792,61 @@ void GUI::DrawBox(SDL_Renderer * renderer, int x, int y, int w, int h, int r/*= 
 }
 
 
+// Work out how many reference animation steps are due this frame based on
+// real elapsed time rather than the number of frames rendered.  Call this
+// once per frame before anything that animates.  Fractions of a step carry
+// over, so the average speed is exact at any refresh rate (and a step is
+// rounded to the nearest frame, so a 60 Hz display always gets exactly one).
+void GUI::UpdateAnimTicks(void)
+{
+	static uint64_t lastCounter = 0;
+	static double accum = 0.0;
+
+	uint64_t now = SDL_GetPerformanceCounter();
+
+	if (lastCounter == 0)
+	{
+		lastCounter = now;
+		animTicks = 1;
+		return;
+	}
+
+	double elapsed = (double)(now - lastCounter) / (double)SDL_GetPerformanceFrequency();
+	lastCounter = now;
+
+	// After a long stall (window drag, suspend, etc.) don't jump the animation
+	if (elapsed > 0.1) {
+		elapsed = 0.1;
+	}
+	accum += elapsed * GUI_ANIM_RATE;
+	animTicks = 0;
+
+	while (accum >= 0.5)
+	{
+		accum -= 1.0;
+		animTicks++;
+	}
+}
+
+
 void GUI::HandleGUIState(void)
 {
-	olDst.x += dx;
+	for(int tick=0; tick<animTicks; tick++)
+	{
+		olDst.x += dx;
 
-	if (olDst.x < SIDEBAR_X_POS && sidebarState == SBS_SHOWING)
-	{
-		olDst.x = SIDEBAR_X_POS;
-		sidebarState = SBS_SHOWN;
-		dx = 0;
-	}
-	else if (olDst.x > VIRTUAL_SCREEN_WIDTH && sidebarState == SBS_HIDING)
-	{
-		olDst.x = VIRTUAL_SCREEN_WIDTH;
-		sidebarState = SBS_HIDDEN;
-		dx = 0;
+		if (olDst.x < SIDEBAR_X_POS && sidebarState == SBS_SHOWING)
+		{
+			olDst.x = SIDEBAR_X_POS;
+			sidebarState = SBS_SHOWN;
+			dx = 0;
+		}
+		else if (olDst.x > VIRTUAL_SCREEN_WIDTH && sidebarState == SBS_HIDING)
+		{
+			olDst.x = VIRTUAL_SCREEN_WIDTH;
+			sidebarState = SBS_HIDDEN;
+			dx = 0;
+		}
 	}
 }
 
@@ -828,6 +874,7 @@ void GUI::Render(SDL_Renderer * renderer)
 		return;
 	}
 
+	UpdateAnimTicks();
 	HandleGUIState();
 
 	if (sidebarState != SBS_HIDDEN) {

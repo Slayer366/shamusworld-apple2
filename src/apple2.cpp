@@ -128,11 +128,22 @@ static volatile bool resetCpuThreadState = false;
 static double cyclesForSample = 0.0;
 static const double cyclesPerSample = APPLE2_CPU_CLOCK_HZ / SAMPLE_RATE;
 static uint64_t startTicks;
+
+// Emulated-time pacing.  The emulated framerate must come from the Apple's
+// clock (59.9227 Hz), NOT from the host's display refresh (which is usually
+// exactly 60 Hz and is 0.13% too fast, or 144 Hz and is 2.4x too fast).  We
+// keep an absolute deadline in host performance-counter ticks for when the
+// next emulated frame is due.
+static double emuFrameDue = 0.0;			// Perf counter tick when next emu frame is due
+static double emuFrameTicks = 0.0;			// Perf counter ticks in one emulated frame
+static bool emuFrameDueValid = false;
+
 static bool pauseMode = false;
 static bool fullscreenDebounce = false;
 static bool resetKeyDown = false;
 //static int8_t hideMouseTimeout = 60;
-static int16_t hideMouseTimeout = 360;
+static int16_t hideMouseTimeout = 6000;	// In milliseconds of host time (previously 360 frames to get 6 seconds)
+static uint32_t lastHideMouseTicks = 0;
 
 // Vars to handle the //e's 2-key rollover
 static SDL_Keycode keysHeld[2];
@@ -1607,8 +1618,33 @@ static void FrameCallback(void)
 	SDL_Event event;
 	uint8_t keyIndex;
 
-	frameTimePtr = (frameTimePtr + 1) % 60;
-	frameTime[frameTimePtr] = startTicks;
+	// Decide whether the emulated machine is due for a new frame.  The host
+	// may call at its own refresh rate (vsync); when we're early we just
+	// redraw/present the last frame, and when it's time we run one more.
+	const uint64_t nowTicks = SDL_GetPerformanceCounter();
+
+	if (!emuFrameDueValid)
+	{
+		emuFrameTicks = (double)SDL_GetPerformanceFrequency() * (APPLE2_FRAME_USEC / 1000000.0);
+		emuFrameDue = (double)nowTicks;
+		emuFrameDueValid = true;
+	}
+
+	bool runEmuFrame = ((double)nowTicks >= emuFrameDue);
+
+	if (runEmuFrame)
+	{
+		emuFrameDue += emuFrameTicks;
+
+		// If we've fallen way behind (window drag, suspend, breakpoint, etc.)
+		// don't try to catch up, just resynchronize.
+		if ((double)nowTicks - emuFrameDue > emuFrameTicks * 4.0) {
+			emuFrameDue = (double)nowTicks + emuFrameTicks;
+		}
+
+		frameTimePtr = (frameTimePtr + 1) % 60;
+		frameTime[frameTimePtr] = startTicks;
+	}
 
 	// Software that uses the mouse as a relative device gets the host mouse
 	// captured, so it never runs out of room to move.  Holding Ctrl lets go
@@ -2058,7 +2094,8 @@ static void FrameCallback(void)
 //			}
 
 //			hideMouseTimeout = 60;
-			hideMouseTimeout = 360;
+//			hideMouseTimeout = 360;
+			hideMouseTimeout = 6000;
 			break;
 
 		case SDL_WINDOWEVENT:
@@ -2074,10 +2111,19 @@ static void FrameCallback(void)
 
 	GameControllerUpdate();
 
+	// Host milliseconds since the last callback (clamped so a stall can't wrap)
+	const uint32_t nowMs = SDL_GetTicks();
+	uint32_t hideDeltaMs = nowMs - lastHideMouseTicks;
+	lastHideMouseTicks = nowMs;
+	if (hideDeltaMs > 1000) {
+		hideDeltaMs = 1000;
+	}
+
 	// Hide the mouse if it's been 6s since the last time it was moved
 	// N.B.: Should disable mouse hiding if it's over the GUI...
 	if ((hideMouseTimeout > 0) && !(GUI::sidebarState == SBS_SHOWN || DiskSelector::showWindow == true || Config::showWindow == true)) {
-		hideMouseTimeout--;
+		// Count down in real time, so it doesn't depend on the host refresh
+		hideMouseTimeout = (hideMouseTimeout > (int16_t)hideDeltaMs ? hideMouseTimeout - (int16_t)hideDeltaMs : 0);
 	}
 //	else if (hideMouseTimeout == 0)
 //	{
@@ -2089,7 +2135,8 @@ static void FrameCallback(void)
 	// N.B.: May have to simulate the key repeat delay too [yup, sure do]
 	//       According to "Understanding the Apple IIe", the initial delay is
 	//       between 32 & 48 jiffies and the repeat is every 4 jiffies.
-	if (keyDownCount > 0)
+	//if (keyDownCount > 0)
+	if (runEmuFrame && (keyDownCount > 0))
 	{
 		keyDelay--;
 
@@ -2127,10 +2174,13 @@ static void FrameCallback(void)
 		powerStateChangeRequested = false;
 	}
 
-	blinkTimer = (blinkTimer + 1) & 0x1F;
+	if (runEmuFrame)
+	{
+		blinkTimer = (blinkTimer + 1) & 0x1F;
 
-	if (blinkTimer == 0) {
-		flash = !flash;
+		if (blinkTimer == 0) {
+			flash = !flash;
+		}
 	}
 
 	// Render the Apple screen + GUI overlay
@@ -2145,7 +2195,10 @@ static void FrameCallback(void)
 	}
 	SDL_RenderPresent(sdlRenderer);
 	OSK_EndFrame();
-	OSKButtonsTick();
+	// These are counted in emulated frames, so only advance on those
+	if (runEmuFrame) {
+		OSKButtonsTick();
+	}
 //	SetCallbackTime(FrameCallback, 16666.66666667);
 	SetCallbackTime(FrameCallback, 16688.154500083);
 
@@ -2183,25 +2236,28 @@ if (counter == 60)
 //	while (SDL_GetTicks() - startTicks < waitFrameTime)
 //		SDL_Delay(1);
 
-#if 0
-	startTicks = SDL_GetTicks();
-#else
+//	startTicks = SDL_GetTicks();
 	startTicks = SDL_GetPerformanceCounter();
-#endif
-#if 0
-	uint64_t cpuCycles = GetCurrentV65C02Clock();
-	uint32_t cyclesBurned = (uint32_t)(cpuCycles - lastCPUCycles);
-	WriteLog("FrameCallback: used %i cycles\n", cyclesBurned);
-	lastCPUCycles = cpuCycles
-#endif
 
 //let's wait, then signal...
 //works longer, but then still falls behind... [FIXED, see above]
 #ifdef THREADED_65C02
-	if (!pauseMode) {
+	if (runEmuFrame && !pauseMode) {
 		SignalCPUThread();//OK, let the CPU go another frame...
 	}
 #endif
+
+	// If vsync isn't actually throttling (compositor/driver ignoring it, or
+	// a very high refresh rate), don't spin the host CPU waiting for the next
+	// emulated frame.
+	if (!runEmuFrame)
+	{
+		double remainingMs = (emuFrameDue - (double)SDL_GetPerformanceCounter()) * 1000.0 / (double)SDL_GetPerformanceFrequency();
+
+		if (remainingMs > 2.0) {
+			SDL_Delay(1);
+		}
+	}
 }
 
 static void BlinkTimer(void)

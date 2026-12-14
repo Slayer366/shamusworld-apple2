@@ -37,6 +37,7 @@ class GUI
 		static void DrawStringColor(SDL_Renderer *, int, int, const char *, uint8_t, uint8_t, uint8_t);
 		static void DrawStringVert(SDL_Renderer *, int, int, const char *, bool inv = false);
 		static void DrawBox(SDL_Renderer *, int, int, int, int, int r = 0x00, int g = 0xAA, int b = 0x00);
+		static void UpdateAnimTicks(void);
 		static void HandleGUIState(void);
 		static void DrawSidebarIcons(SDL_Renderer *);
 		static void Render(SDL_Renderer *);
@@ -46,6 +47,12 @@ class GUI
 		static SDL_Rect olDst;
 		static int sidebarState;
 		static int32_t dx;
+
+		// Number of reference animation steps (1/GUI_ANIM_RATE second each) that
+		// are due this frame.  GUI animations step by a fixed amount per step, so
+		// they run at the same speed no matter what the host refresh rate is.
+		static int animTicks;
+
 		static int32_t iconSelected;
 		static bool hasKeyboardFocus;
 		static bool powerOnState;

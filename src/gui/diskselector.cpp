@@ -800,52 +800,55 @@ states:
 
 void DiskSelector::HandleGUIState(void)
 {
-	lsbPos += dxLeft;
-	rsbPos += dxRight;
+	for(int tick=0; tick<GUI::animTicks; tick++)
+	{
+		lsbPos += dxLeft;
+		rsbPos += dxRight;
 
-	if ((lsbPos > (SCROLL_HOT_WIDTH - 40)) && (diskSelectorState == DSS_LSB_SHOWING))
-	{
-		diskSelectorState = DSS_LSB_SHOWN;
-		lsbPos = SCROLL_HOT_WIDTH - 40;
-		dxLeft = 0;
-	}
-	else if ((lsbPos < -40) && (diskSelectorState == DSS_LSB_HIDING))
-	{
-		diskSelectorState = DSS_SHOWN;
-		lsbPos = -40;
-		dxLeft = 0;
-	}
-	else if ((rsbPos < (DS_WIDTH - SCROLL_HOT_WIDTH)) && (diskSelectorState == DSS_RSB_SHOWING))
-	{
-		diskSelectorState = DSS_RSB_SHOWN;
-		rsbPos = DS_WIDTH - SCROLL_HOT_WIDTH;
-		dxRight = 0;
-	}
-	else if ((rsbPos > DS_WIDTH) && (diskSelectorState == DSS_RSB_HIDING))
-	{
-		diskSelectorState = DSS_SHOWN;
-		rsbPos = DS_WIDTH;
-		dxRight = 0;
-	}
-
-	if (textScrollCount < 0)
-	{
-		textScrollCount += 2;
-
-		if (textScrollCount > 0)
+		if ((lsbPos > (SCROLL_HOT_WIDTH - 40)) && (diskSelectorState == DSS_LSB_SHOWING))
 		{
-			textScrollCount = 0;
-			refresh = true;
+			diskSelectorState = DSS_LSB_SHOWN;
+			lsbPos = SCROLL_HOT_WIDTH - 40;
+			dxLeft = 0;
 		}
-	}
-	else if (textScrollCount > 0)
-	{
-		textScrollCount -= 2;
+		else if ((lsbPos < -40) && (diskSelectorState == DSS_LSB_HIDING))
+		{
+			diskSelectorState = DSS_SHOWN;
+			lsbPos = -40;
+			dxLeft = 0;
+		}
+		else if ((rsbPos < (DS_WIDTH - SCROLL_HOT_WIDTH)) && (diskSelectorState == DSS_RSB_SHOWING))
+		{
+			diskSelectorState = DSS_RSB_SHOWN;
+			rsbPos = DS_WIDTH - SCROLL_HOT_WIDTH;
+			dxRight = 0;
+		}
+		else if ((rsbPos > DS_WIDTH) && (diskSelectorState == DSS_RSB_HIDING))
+		{
+			diskSelectorState = DSS_SHOWN;
+			rsbPos = DS_WIDTH;
+			dxRight = 0;
+		}
 
 		if (textScrollCount < 0)
 		{
-			textScrollCount = 0;
-			refresh = true;
+			textScrollCount += 2;
+
+			if (textScrollCount > 0)
+			{
+				textScrollCount = 0;
+				refresh = true;
+			}
+		}
+		else if (textScrollCount > 0)
+		{
+			textScrollCount -= 2;
+
+			if (textScrollCount < 0)
+			{
+				textScrollCount = 0;
+				refresh = true;
+			}
 		}
 	}
 }
