@@ -1721,10 +1721,13 @@ static void FrameCallback(void)
 			// CTRL+RESET key emulation (mapped to CTRL+HOME)
 			if (((event.key.keysym.mod & KMOD_CTRL)
 				&& (event.key.keysym.sym == SDLK_HOME)) ||
-			/* Alternatively mapped to CTRL+SHIFT+R because some laptop keyboard layouts suck */
+			/* Alternatively mapped to CTRL+SHIFT+R */
 				((event.key.keysym.mod & KMOD_CTRL)
 				&& (event.key.keysym.mod & KMOD_SHIFT)
-				&& (event.key.keysym.sym == SDLK_r)))
+				&& (event.key.keysym.sym == SDLK_r)) ||
+			/* and to CTRL+KEYPAD_7 */
+				((event.key.keysym.mod & KMOD_CTRL)
+				&& (event.key.keysym.sym == SDLK_KP_7)))
 			{
 //seems to leave the machine in an inconsistent state vis-a-vis the language card... [does it anymore?]
 				resetKeyDown = true;
@@ -1996,6 +1999,10 @@ static void FrameCallback(void)
 			}
 			else if ((event.key.keysym.mod & KMOD_CTRL)
 				&& (event.key.keysym.sym == SDLK_r)) {
+				resetKeyDown = false;
+			}
+			else if ((event.key.keysym.mod & KMOD_CTRL)
+				&& (event.key.keysym.sym == SDLK_KP_7)) {
 				resetKeyDown = false;
 			}
 			else
