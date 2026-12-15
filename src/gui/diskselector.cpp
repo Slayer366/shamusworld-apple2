@@ -58,6 +58,10 @@ enum { DSS_SHOWING, DSS_HIDING, DSS_SHOWN, DSS_HIDDEN, DSS_LSB_SHOWING, DSS_LSB_
 #define DS_XPOS	((VIRTUAL_SCREEN_WIDTH - DS_WIDTH) / 2)
 #define DS_YPOS	((VIRTUAL_SCREEN_HEIGHT - DS_HEIGHT) / 2)
 
+#define SCROLL_REPEAT_DELAY 24 // GUI reference ticks (1/60 s each): hold 0.4 s before repeating
+
+static int scrollHeldDir = 0;
+static int scrollHeldTicks = 0;
 
 static bool entered = false;
 static int driveNumber;
@@ -606,6 +610,8 @@ void DiskSelector::ShowWindow(int drive, bool hardDrive)
 	colStart = 0;
 	diskSelected = lastDiskSelected = -1;
 	textScrollCount = 0;
+	scrollHeldDir = 0;
+	scrollHeldTicks = 0;
 	refresh = true;
 }
 
@@ -617,8 +623,38 @@ void DiskSelector::HideWindow(void)
 	dxRight = 0;
 	rsbPos = DS_WIDTH;
 	lsbPos = -40;
+	scrollHeldDir = 0;
+	scrollHeldTicks = 0;
 	showWindow = false;
 	refresh = true;
+}
+
+
+static void ScrollOneColumn(int direction)
+{
+	if (direction < 0)
+	{
+		colStart--;
+//		textScrollCount = 21;
+		textScrollCount = 19;
+
+		if (colStart == 0)
+		{
+			diskSelectorState = DSS_LSB_HIDING;
+			dxLeft = -8;
+		}
+	}
+	else
+	{
+		colStart++;
+		textScrollCount = -21;
+
+		if ((colStart + 3) == numColumns)
+		{
+			diskSelectorState = DSS_RSB_HIDING;
+			dxRight = 8;
+		}
+	}
 }
 
 
@@ -630,30 +666,17 @@ void DiskSelector::MouseDown(int32_t x, int32_t y, uint32_t buttons)
 
 	if ((diskSelectorState == DSS_LSB_SHOWING) || (diskSelectorState == DSS_LSB_SHOWN))
 	{
-		colStart--;
-//		textScrollCount = 21;
-		textScrollCount = 19;
-
-		if (colStart == 0)
-		{
-			diskSelectorState = DSS_LSB_HIDING;
-			dxLeft = -8;
-		}
-
+		ScrollOneColumn(-1);
+		scrollHeldDir = -1;
+		scrollHeldTicks = 0;
 		return;
 	}
 
 	if ((diskSelectorState == DSS_RSB_SHOWING) || (diskSelectorState == DSS_RSB_SHOWN))
 	{
-		colStart++;
-		textScrollCount = -21;
-
-		if ((colStart + 3) == numColumns)
-		{
-			diskSelectorState = DSS_RSB_HIDING;
-			dxRight = 8;
-		}
-
+		ScrollOneColumn(1);
+		scrollHeldDir = 1;
+		scrollHeldTicks = 0;
 		return;
 	}
 
@@ -686,6 +709,9 @@ void DiskSelector::MouseDown(int32_t x, int32_t y, uint32_t buttons)
 
 void DiskSelector::MouseUp(int32_t x, int32_t y, uint32_t buttons)
 {
+	scrollHeldDir = 0;
+	scrollHeldTicks = 0;
+
 	if (!showWindow) {
 		return;
 	}
@@ -718,6 +744,8 @@ void DiskSelector::MouseMove(int32_t x, int32_t y, uint32_t buttons)
 		rsbPos = DS_WIDTH;
 		lsbPos = -40;
 		showWindow = false;
+		scrollHeldDir = 0;
+		scrollHeldTicks = 0;
 		refresh = true;
 		return;
 	}
@@ -959,6 +987,25 @@ void DiskSelector::Render(SDL_Renderer * renderer)
 	}
 
 	HandleGUIState();
+
+	if (scrollHeldDir != 0)
+	{
+		const bool arrowActive = scrollHeldDir < 0
+			? (diskSelectorState == DSS_LSB_SHOWING || diskSelectorState == DSS_LSB_SHOWN)
+			: (diskSelectorState == DSS_RSB_SHOWING || diskSelectorState == DSS_RSB_SHOWN);
+
+		if (!arrowActive)
+		{
+			scrollHeldDir = 0;
+			scrollHeldTicks = 0;
+		}
+		else
+		{
+			scrollHeldTicks += GUI::animTicks;
+			if ((scrollHeldTicks >= SCROLL_REPEAT_DELAY) && (textScrollCount == 0))
+				ScrollOneColumn(scrollHeldDir);
+		}
+	}
 
 	if ((textScrollCount != 0) || refresh)
 	{
