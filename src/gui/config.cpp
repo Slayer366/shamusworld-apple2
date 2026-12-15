@@ -732,7 +732,7 @@ void Config::MouseMove(int32_t x, int32_t y, uint32_t buttons)
 				&& (ny <= ((cb->r.y * FONT_HEIGHT) + 8))) ? true : false);
 */
 			cb->hovered = (((nx >= ((cb->r.x * FONT_WIDTH) - 2))
-				&& (nx <= ((cb->r.x * FONT_WIDTH) + 11))
+				&& (nx < ((cb->r.x + 2 + (int)strlen(cb->text)) * FONT_WIDTH))
 				&& (ny >= ((cb->r.y * FONT_HEIGHT) - 2))
 				&& (ny <= ((cb->r.y * FONT_HEIGHT) + 10))) ? true : false);
 
