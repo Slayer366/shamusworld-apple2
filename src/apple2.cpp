@@ -141,6 +141,7 @@ static bool emuFrameDueValid = false;
 static bool pauseMode = false;
 static bool fullscreenDebounce = false;
 static bool resetKeyDown = false;
+static volatile int resetHoldFrames = 0;	// The OSK sends its key-up almost immediately which can clear resetKeyDown before the CPU thread ever sees it
 //static int8_t hideMouseTimeout = 60;
 static int16_t hideMouseTimeout = 6000;	// In milliseconds of host time (previously 360 frames to get 6 seconds)
 static uint32_t lastHideMouseTicks = 0;
@@ -361,8 +362,10 @@ WriteLog("CPU: Execute65C02(&mainCPU, cycles);\n");
 		{
 			// If the CTRL+Reset key combo is being held, make sure the RESET
 			// line stays asserted:
-			if (resetKeyDown)
+			//if (resetKeyDown) {
+			if (resetKeyDown || resetHoldFrames > 0) {
 				mainCPU.cpuFlags |= V65C02_ASSERT_LINE_RESET;
+			}
 
 			Execute65C02(&mainCPU, 65);
 
@@ -739,6 +742,7 @@ static bool LoadApple2State(const char * filename)
 	MBRecomputeIRQ();
 	resetCpuThreadState = true;
 	resetKeyDown = false;
+	resetHoldFrames = 0;
 	// Host keyboard rollover and physical controller state are intentionally
 	// not restored.  Drop stale host key bookkeeping so a held key is not
 	// synthesized from the pre-load session.
@@ -1731,6 +1735,7 @@ static void FrameCallback(void)
 			{
 //seems to leave the machine in an inconsistent state vis-a-vis the language card... [does it anymore?]
 				resetKeyDown = true;
+				resetHoldFrames = 2;	// Guarantees one full CPU frame, even if key-up is instant
 				// Need to reset the MMU switches as well on RESET
 				intCXROM = false;
 				slotC3ROM = false;
@@ -2261,6 +2266,11 @@ if (counter == 60)
 		SignalCPUThread();//OK, let the CPU go another frame...
 	}
 #endif
+
+	// The latched RESET press only counts down on emulated frames
+	if (runEmuFrame && (resetHoldFrames > 0)) {
+		resetHoldFrames--;
+	}
 
 	// If vsync isn't actually throttling (compositor/driver ignoring it, or
 	// a very high refresh rate), don't spin the host CPU waiting for the next
