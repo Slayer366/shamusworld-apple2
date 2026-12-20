@@ -647,7 +647,8 @@ static void ScrollOneColumn(int direction)
 	else
 	{
 		colStart++;
-		textScrollCount = -21;
+//		textScrollCount = -21;
+		textScrollCount = -19;
 
 		if ((colStart + 3) == numColumns)
 		{
